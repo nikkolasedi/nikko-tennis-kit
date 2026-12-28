@@ -37,6 +37,7 @@ struct ShotCard: View {
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 row("Ball speed", "\(Format.kilometresPerHour(shot.ballSpeed)) km/h")
                 row("Launch angle", Format.angle(shot.launchAngle))
+                row("Power assist", shot.assist.map { $0 == .real ? "Off" : String(format: "%.1f×", $0.power) } ?? "Off")
                 row(shot.topspin >= 0 ? "Topspin" : "Backspin", "\(Int(abs(shot.topspin) * 60 / (2 * .pi))) rpm")
                 if let clearance = shot.netClearance { row("Over the net", "\(Format.centimetres(clearance)) cm") }
                 if let distance = shot.distance { row("Distance to bounce", String(format: "%.1f m", distance)) }

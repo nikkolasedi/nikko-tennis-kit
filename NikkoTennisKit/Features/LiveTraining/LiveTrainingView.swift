@@ -4,6 +4,8 @@ struct LiveTrainingView: View {
     @Environment(AppModel.self) private var model
     @State private var viewpoint: Viewpoint = .player
     @State private var showsAxes = false
+    @State private var showsScreenSheet = false
+    @State private var confirmsCalibration = false
 
     private var training: TrainingController { model.training }
 
@@ -11,6 +13,7 @@ struct LiveTrainingView: View {
         NavigationStack {
             VStack(spacing: 12) {
                 scene
+                tools
                 notices
                 if training.state == .idle { modePicker }
                 metrics
@@ -27,9 +30,17 @@ struct LiveTrainingView: View {
                         ForEach(Viewpoint.allCases) { Text($0.title).tag($0) }
                     }
                     Toggle("Racket axes", isOn: $showsAxes)
-                    Button("Set current direction as forward", systemImage: "location.north.line") { training.recenter() }
                 }
             }
+        }
+        .sheet(isPresented: $showsScreenSheet) { SecondScreenSheet() }
+        .confirmationDialog("Calibrate now?", isPresented: $confirmsCalibration, titleVisibility: .visible) {
+            Button("Save session and calibrate") {
+                training.stop()
+                model.startCalibration()
+            }
+        } message: {
+            Text("This ends and saves the current session. A new one starts with the new calibration.")
         }
         .onAppear { training.appear() }
         .onDisappear { training.disappear() }
@@ -72,13 +83,40 @@ struct LiveTrainingView: View {
 
     @ViewBuilder private var result: some View {
         if training.isSessionActive {
-            if training.snapshot.lastBallMissed {
-                Text("Missed: no swing at the beat").font(.callout.weight(.semibold)).foregroundStyle(Theme.warning)
+            if training.rhythmHit != nil {
+                BeatDots(on: training.beatsOn)
+            } else if training.snapshot.lastBallMissed {
+                Text("No swing at the gold beep").font(.callout.weight(.semibold)).foregroundStyle(Theme.warning)
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(Theme.background.opacity(0.8), in: Capsule())
-            } else if !training.ballIsComing, let shot = training.decidedShot {
+            } else if let shot = training.decidedShot {
                 ShotBadge(shot: shot)
             }
+        }
+    }
+
+    /// Always in reach, because a wrong calibration spoils every hit.
+    private var tools: some View {
+        HStack(spacing: 8) {
+            tool("Calibrate", icon: "scope",
+                 color: model.preferences.value.calibration == nil ? Theme.warning : Theme.success) {
+                if training.isSessionActive { confirmsCalibration = true } else { model.startCalibration() }
+            }
+            tool("Face net", icon: "location.north.line.fill", color: Theme.accent) { training.recenter() }
+                .accessibilityHint("Makes the direction the racket points now the direction of the net")
+            tool(model.screens.viewerCount > 0 ? "Screen on" : "Screen", icon: "tv",
+                 color: model.screens.viewerCount > 0 ? Theme.success : Theme.accent) { showsScreenSheet = true }
+        }
+    }
+
+    private func tool(_ title: String, icon: String, color: Color, action: @escaping @MainActor () -> Void) -> some View {
+        Button { action() } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon).foregroundStyle(color)
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(Theme.secondarySurface, in: RoundedRectangle(cornerRadius: 12))
         }
     }
 
@@ -128,7 +166,7 @@ struct LiveTrainingView: View {
 
     private var modeHint: String {
         switch model.preferences.value.hitMode {
-        case .automatic: return "Hold still and a ball comes. Swing to hit on the third beep."
+        case .automatic: return "Hold still. After three beeps, hit on the last one. No button needed."
         case .volumeButton: return "Hold still, swing, and press a volume button at the hit."
         case .off: return "Records swings without a ball."
         }
@@ -142,9 +180,7 @@ struct LiveTrainingView: View {
         }
         if let notice = training.notice { NoticeBanner(text: notice) }
         if model.preferences.value.calibration == nil, training.state == .idle {
-            Button { model.startCalibration() } label: {
-                NoticeBanner(text: "Not calibrated: the phone is assumed to be perfectly in line with the grip. Tap to calibrate.")
-            }
+            NoticeBanner(text: "Not calibrated yet. Tap Calibrate for hits that go where you aim.")
         }
         if let id = training.lastSavedID, training.state == .idle {
             Button { model.openReplay(id) } label: {

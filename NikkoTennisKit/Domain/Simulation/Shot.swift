@@ -1,12 +1,53 @@
 import Foundation
 
 enum HitMode: String, Codable, CaseIterable, Sendable {
-    /// A simulated ball arrives on a rhythm; the hit is taken from the swing.
+    /// Beeps set the rhythm; the hit is taken from the swing near the last beep.
     case automatic
     /// The player presses a volume button at the hit.
     case volumeButton
     /// Swings only, no ball.
     case off
+}
+
+/// Help for gentle swings. It changes only the SIMULATED ball, never the racket data.
+struct BallAssist: Codable, Equatable, Sendable {
+    /// Multiplies racket speed when working out the ball.
+    var power: Double
+    /// Pulls the launch angle towards one that clears the net and lands deep.
+    var lift: Bool
+
+    static let real = BallAssist(power: 1, lift: false)
+    static let powerRange: ClosedRange<Double> = 1...8
+    /// How much of the player's own launch angle error is kept with `lift`.
+    static let keptAngleError = 0.35
+    /// Racket head speed of a relaxed rally forehand, m/s (about 60 km/h).
+    static let rallySpeed = 17.0
+    static let maximumRacketSpeed = 45.0
+
+    func racketVelocity(_ velocity: Vector3) -> Vector3 {
+        let boosted = velocity * power
+        let speed = boosted.magnitude
+        return speed > Self.maximumRacketSpeed ? boosted * (Self.maximumRacketSpeed / speed) : boosted
+    }
+
+    func ballVelocity(_ velocity: Vector3, from position: Vector3, spin: Vector3) -> Vector3 {
+        // Only for balls that go towards the net.
+        guard lift, velocity.z < -1 else { return velocity }
+        let speed = velocity.magnitude
+        let level = Vector3(velocity.x, 0, velocity.z).normalized ?? Vector3(0, 0, -1)
+        func launch(_ angle: Double) -> Vector3 { level * (speed * cos(angle)) + .unitY * (speed * sin(angle)) }
+        let target = -0.7 * Court.halfLength
+        var best = (angle: 0.0, miss: Double.infinity)
+        for degrees in stride(from: 0.0, through: 45, by: 3) {
+            let path = BallPath(position: position, velocity: launch(degrees.radians), spin: spin, maximumBounces: 1, maximumTime: 4)
+            guard let landing = path.bounces.first?.position else { continue }
+            let miss = abs(landing.z - target) + (path.hitNet ? 20 : 0)
+            // Flat first: take a higher arc only when it is clearly better.
+            if miss < best.miss - 0.3 { best = (degrees.radians, miss) }
+        }
+        let own = asin(min(max(velocity.y / speed, -1), 1))
+        return launch(best.angle + (own - best.angle) * Self.keptAngleError)
+    }
 }
 
 /// The racket at one instant, in court axes. ESTIMATED.
@@ -26,16 +67,20 @@ struct RacketMoment: Codable, Equatable, Sendable {
     var forwardSpeed: Double { -headVelocity.z }
 }
 
-/// One hit. The racket is ESTIMATED; the ball is SIMULATED from it.
+/// One hit. The racket is ESTIMATED; the ball is SIMULATED from it. The ball is taken to
+/// hang in the middle of the racket face, at rest, at the moment of the hit.
 struct Shot: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var mode: HitMode
     var handedness: Handedness
+    /// Without any assist.
     var contact: RacketMoment
-    /// Seconds from the beat to the hit; negative is early. Only in automatic mode.
+    /// Seconds from the beat to the hit; negative is early. Only in rhythm mode.
     var timingOffset: Double?
     /// The sensors probably reached their limit during the swing.
     var sensorMayHaveClipped: Bool
+    /// Nil in recordings from before it existed.
+    var assist: BallAssist?
 
     // Ball just after the hit: enough to recompute the whole flight.
     var ballPosition: Vector3
@@ -49,21 +94,22 @@ struct Shot: Codable, Equatable, Identifiable, Sendable {
     /// Metres; negative means below the top of the net. Nil if the ball never got there.
     var netClearance: Double?
 
-    init(mode: HitMode, handedness: Handedness, contact: RacketMoment, timingOffset: Double?, clipped: Bool) {
+    init(mode: HitMode, handedness: Handedness, contact: RacketMoment, timingOffset: Double?, clipped: Bool,
+         assist: BallAssist) {
         self.mode = mode
         self.handedness = handedness
         self.contact = contact
         self.timingOffset = timingOffset
+        self.assist = assist
         sensorMayHaveClipped = clipped
-        let feed = BallFeed.forehand(handedness)
-        let incoming = feed.path.state(at: feed.arrival)
-        let ball = BallPhysics.hit(ballVelocity: incoming.velocity, ballSpin: incoming.spin,
-                                   racketVelocity: contact.headVelocity, faceNormal: contact.faceNormal)
+        let ball = BallPhysics.hit(ballVelocity: .zero, ballSpin: .zero,
+                                   racketVelocity: assist.racketVelocity(contact.headVelocity),
+                                   faceNormal: contact.faceNormal)
         ballPosition = contact.headPosition
         // Drift can put the hand underground; the ball can't start there.
-        ballPosition.y = min(max(ballPosition.y, 0.15), 3)
-        ballVelocity = ball.velocity
+        ballPosition.y = min(max(ballPosition.y, 0.3), 3)
         ballSpin = ball.spin
+        ballVelocity = assist.ballVelocity(ball.velocity, from: ballPosition, spin: ball.spin)
         let path = BallPath(position: ballPosition, velocity: ballVelocity, spin: ballSpin)
         outcome = path.outcome
         landing = path.bounces.first?.position
@@ -87,53 +133,58 @@ struct Shot: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// Where the ball is at a given moment around a shot.
+/// The hit ball at any moment.
 struct BallAnimation: Sendable {
     let hitTime: Double
-    let incoming: BallFeed
-    let outgoing: BallPath?
-    /// Moves the ball onto the racket at the hit. Fades out on both sides, so the
-    /// landing point is unchanged.
-    let contactShift: Vector3
-    let incomingShift: Vector3
+    /// Evenly spaced positions from the hit on.
+    let points: [Vector3]
+    let step: Double
+    let outcome: ShotOutcome
+    private let bounce: BallPath.Bounce?
+    /// Starts the ball on the racket as drawn. Fades out, so the landing is unchanged.
+    private let contactShift: Vector3
 
     /// - Parameter drawnHead: racket head as drawn at the hit, if it differs from the shot.
-    init(hitTime: Double, shot: Shot?, handedness: Handedness, drawnHead: Vector3? = nil) {
+    init(hitTime: Double, shot: Shot, drawnHead: Vector3? = nil) {
+        let flight = shot.flight
+        self.init(hitTime: hitTime, points: flight.points, step: BallPath.step, outcome: shot.outcome,
+                  bounce: flight.bounces.first, contactShift: drawnHead.map { $0 - shot.ballPosition } ?? .zero)
+    }
+
+    init(hitTime: Double, points: [Vector3], step: Double, outcome: ShotOutcome, bounce: BallPath.Bounce?,
+         contactShift: Vector3 = .zero) {
         self.hitTime = hitTime
-        incoming = .forehand(handedness)
-        outgoing = shot?.flight
-        let target = drawnHead ?? shot?.ballPosition
-        contactShift = shot.map { (target ?? $0.ballPosition) - $0.ballPosition } ?? .zero
-        incomingShift = target.map { $0 - BallFeed.forehand(handedness).contactPoint } ?? .zero
+        self.points = points
+        self.step = step
+        self.outcome = outcome
+        self.bounce = bounce
+        self.contactShift = contactShift
     }
 
-    var start: Double { hitTime - incoming.arrival }
-    var end: Double { hitTime + (outgoing?.duration ?? incoming.path.duration - incoming.arrival) }
+    var end: Double { hitTime + Double(max(points.count - 1, 0)) * step }
+    /// When the result is known: first bounce, or shortly after hitting the net.
+    var decided: Double { min(hitTime + (bounce?.time ?? .infinity), end) }
 
+    /// Nil before the hit. Afterwards the ball stays where it ended up.
     func position(at time: Double) -> Vector3? {
-        guard time >= start, time <= end else { return nil }
-        let sinceHit = time - hitTime
-        if let outgoing, sinceHit >= 0 {
-            return outgoing.position(at: sinceHit) + contactShift * exp(-sinceHit / 0.15)
-        }
-        let bounce = incoming.path.bounces.first?.time ?? 0
-        let pathTime = incoming.arrival + sinceHit
-        let share = min(max((pathTime - bounce) / (incoming.arrival - bounce), 0), 1)
-        return incoming.path.position(at: pathTime) + incomingShift * (outgoing == nil ? 0 : share)
+        guard time >= hitTime, let last = points.last else { return nil }
+        let exact = (time - hitTime) / step
+        let i = min(Int(exact), points.count - 1)
+        guard i + 1 < points.count else { return last }
+        let onPath = points[i] + (points[i + 1] - points[i]) * (exact - Double(i))
+        return onPath + contactShift * exp(-(time - hitTime) / 0.15)
     }
 
-    /// Path flown since the hit (or since the feed, before it), oldest first.
+    /// Path flown since the hit, oldest first.
     func trail(at time: Double, count: Int = 60) -> [Vector3] {
-        guard time >= start else { return [] }
-        let from = outgoing != nil && time >= hitTime ? hitTime : max(start, time - 0.5)
         let to = min(time, end)
-        guard to > from else { return [] }
-        return (0..<count).compactMap { position(at: from + (to - from) * Double($0) / Double(count - 1)) }
+        guard to > hitTime else { return [] }
+        return (0..<count).compactMap { position(at: hitTime + (to - hitTime) * Double($0) / Double(count - 1)) }
     }
 
-    /// First bounce of the hit ball, once it has happened.
+    /// First bounce, once it has happened.
     func landing(at time: Double) -> Vector3? {
-        guard let bounce = outgoing?.bounces.first, time >= hitTime + bounce.time else { return nil }
+        guard let bounce, time >= hitTime + bounce.time else { return nil }
         return bounce.position
     }
 }

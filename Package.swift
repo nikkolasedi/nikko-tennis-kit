@@ -11,6 +11,7 @@ let package = Package(
     products: [.library(name: "NikkoCore", targets: ["NikkoCore"])],
     targets: [
         .target(name: "NikkoCore", path: "NikkoTennisKit", sources: ["Core", "Domain"]),
-        .testTarget(name: "NikkoCoreTests", dependencies: ["NikkoCore"], path: "Tests/CoreTests")
+        .testTarget(name: "NikkoCoreTests", dependencies: ["NikkoCore"], path: "Tests/CoreTests",
+                    exclude: ["Fixtures"])
     ]
 )

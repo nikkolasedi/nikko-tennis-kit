@@ -28,9 +28,9 @@ struct CoordinateMapper: Sendable {
         pose(attitude: attitude).orientation.act(Vector3(0, geometry.phoneOffset, 0))
     }
 
-    /// User acceleration in scene axes, m/s².
+    /// Real acceleration of the phone in scene axes, m/s².
     func sceneAcceleration(_ sample: MotionSample) -> Vector3 {
-        referenceToScene.act(sample.attitude.act(sample.userAcceleration)) * BallPhysics.gravity
+        referenceToScene.act(sample.attitude.act(sample.physicalAcceleration))
     }
 
     /// The racket head in court axes, from orientation, rotation rate and hand movement.

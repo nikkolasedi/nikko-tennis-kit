@@ -16,6 +16,9 @@ struct LiveSnapshot: Sendable {
     var shots: [Shot] = []
     var lastBallMissed = false
     var ball: BallAnimation?
+    var stage: ShotEngine.Stage = .waitingForStill
+    /// Swings measured for power assist.
+    var powerCalibration = PowerCalibration()
     var storageError: String?
 }
 
@@ -47,13 +50,11 @@ final class TrainingPipeline: @unchecked Sendable {
 
     init(calibration: CalibrationProfile, geometry: RacketGeometry,
          detection: SwingDetectionConfiguration = .init(), sink: SampleSink? = nil,
-         hitMode: HitMode = .off, trailDuration: Double = 0.6,
+         hitMode: HitMode = .off, assist: BallAssist = .real, trailDuration: Double = 0.6,
          onCue: (@Sendable (ShotCue) -> Void)? = nil) {
         self.onCue = onCue
         home = Court.handHome(calibration.handedness)
-        engine = ShotEngine(mode: hitMode, handedness: calibration.handedness)
-        // Work out the feed now, not in the middle of the sensor stream.
-        if hitMode != .off { _ = BallFeed.forehand(calibration.handedness) }
+        engine = ShotEngine(mode: hitMode, handedness: calibration.handedness, assist: assist)
         self.calibration = calibration
         self.sink = sink
         self.trailDuration = trailDuration
@@ -97,11 +98,15 @@ final class TrainingPipeline: @unchecked Sendable {
         state.handDisplacement = tracker.displacement
         trail.append((sample.timestamp, pose.headCenter + tracker.displacement))
         trail.removeAll { sample.timestamp - $0.time > trailDuration || $0.time > sample.timestamp }
-        guard state.isRecording else { return [] }
-        return record(sample)
+        let moment = mapper.moment(sample, tracker: tracker, home: home)
+        guard state.isRecording else {
+            state.powerCalibration.process(moment, isStill: tracker.isStill)
+            return []
+        }
+        return record(sample, moment: moment)
     }
 
-    private func record(_ sample: MotionSample) -> [ShotCue] {
+    private func record(_ sample: MotionSample, moment: RacketMoment) -> [ShotCue] {
         let verdict = clock.process(sample.timestamp)
         guard verdict != .rejected else {
             state.statistics.rejectedSampleCount += 1
@@ -125,8 +130,7 @@ final class TrainingPipeline: @unchecked Sendable {
         state.statistics.averageAngularSpeed = clock.activeDuration > 0 ? speedIntegral / clock.activeDuration : 0
         state.statistics.peakAngularSpeed = max(state.statistics.peakAngularSpeed, speed)
 
-        let cues = engine.process(mapper.moment(sample, tracker: tracker, home: home),
-                                  stillFor: tracker.stillFor, clipped: clipped)
+        let cues = engine.process(moment, stillFor: tracker.stillFor, clipped: clipped)
         updateShots()
         return cues
     }
@@ -135,6 +139,13 @@ final class TrainingPipeline: @unchecked Sendable {
         state.shots = engine.shots
         state.lastBallMissed = engine.lastMissed
         state.ball = engine.ball
+        state.stage = engine.stage
+    }
+
+    func restartPowerCalibration() {
+        lock.lock()
+        defer { lock.unlock() }
+        state.powerCalibration = PowerCalibration()
     }
 
     /// The player pressed the button: the hit is now, give or take.

@@ -13,6 +13,8 @@ struct CalibrationView: View {
                 case .mount: mount
                 case .measuring(let step): measuring(step)
                 case .review(let profile): review(profile)
+                case .power(let swings): power(swings)
+                case .powerDone(let value): powerDone(value)
                 }
             }
             .padding(20)
@@ -75,6 +77,37 @@ struct CalibrationView: View {
         }
     }
 
+    private func power(_ swings: Int) -> some View {
+        VStack(spacing: 20) {
+            Spacer()
+            Text("Now 3 normal forehands").font(.largeTitle.weight(.bold)).foregroundStyle(Theme.text)
+                .multilineTextAlignment(.center)
+            Text("\(swings) of \(PowerCalibration.swingsNeeded)")
+                .font(.system(size: 72, weight: .bold)).monospacedDigit().foregroundStyle(Theme.accent)
+            Text("Face the net and swing as you will in training. Hold still for a second after each swing; two pulses tell you it counted.")
+                .multilineTextAlignment(.center).foregroundStyle(Theme.secondaryText)
+            Spacer()
+            HStack(spacing: 12) {
+                Button("Start over") { controller.measurePower() }.buttonStyle(SecondaryButtonStyle())
+                Button("Skip") { controller.end(); dismiss() }.buttonStyle(SecondaryButtonStyle())
+            }
+        }
+    }
+
+    private func powerDone(_ value: Double) -> some View {
+        VStack(spacing: 20) {
+            Spacer()
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 72, weight: .bold)).foregroundStyle(Theme.success)
+            Text("Ready to play").font(.largeTitle.weight(.bold)).foregroundStyle(Theme.text)
+            Text(value > 1.05
+                 ? "Power assist is on: the ball flies as if you swung \(String(format: "%.1f", value)) times as fast. You can change this in Settings."
+                 : "You swing at full rally speed, so the ball needs no extra power.")
+                .multilineTextAlignment(.center).foregroundStyle(Theme.secondaryText)
+            Spacer()
+            Button("Done") { controller.end(); dismiss() }.buttonStyle(PrimaryButtonStyle())
+        }
+    }
+
     private func review(_ profile: CalibrationProfile) -> some View {
         VStack(spacing: 16) {
             RacketSceneView(geometry: controller.geometry) { controller.currentPose() }
@@ -87,7 +120,7 @@ struct CalibrationView: View {
             Button("Set current direction as forward") { controller.recenter() }.font(.footnote)
             HStack(spacing: 12) {
                 Button("Repeat") { controller.begin() }.buttonStyle(SecondaryButtonStyle())
-                Button("Save") { controller.accept(); dismiss() }.buttonStyle(PrimaryButtonStyle())
+                Button("Save and go on") { controller.accept() }.buttonStyle(PrimaryButtonStyle())
             }
         }
     }

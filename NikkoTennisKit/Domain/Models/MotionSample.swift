@@ -12,10 +12,15 @@ struct MotionSample: Codable, Equatable, Sendable {
     let attitude: Quaternion
     /// Radians per second.
     let rotationRate: Vector3
-    /// In g (1 g = 9.80665 m/s²), gravity removed.
+    /// In g (1 g = 9.80665 m/s²), gravity removed. Stored exactly as Core Motion reports
+    /// it, which is OPPOSITE to the direction the phone speeds up in: pushed to the right,
+    /// it reads negative x. Use `physicalAcceleration` for motion.
     let userAcceleration: Vector3
     /// In g. Points down.
     let gravity: Vector3
+
+    /// The way the phone really accelerates, device axes, m/s².
+    var physicalAcceleration: Vector3 { -userAcceleration * 9.80665 }
 
     /// omega = sqrt(x*x + y*y + z*z), radians per second.
     var angularSpeed: Double { rotationRate.magnitude }

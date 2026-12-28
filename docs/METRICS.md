@@ -38,9 +38,10 @@ the middle of the net, x right, y up, z towards the player.
 | Value | Definition |
 | --- | --- |
 | Racket head speed | Phone speed from integrated acceleration, plus rotation rate times the distance from phone to head centre |
-| Hit moment | Highest head speed towards the net: within 0.25 s of the beat, or from 0.20 s before to 0.08 s after the button press |
+| Hit moment | Highest head speed towards the net: within 0.45 s of the last beep, or from 0.35 s before to 0.20 s after the button press |
 | Timing | Hit moment minus beat. Less than 30 ms counts as on time |
-| Ball speed | Off the strings, with a rebound factor of 0.40 and friction of 0.5 |
+| Ball speed | 1.4 times the racket speed along the face normal (rebound factor 0.40), friction of 0.5 across it, after power assist |
+| Power assist | 17 m/s divided by the middle peak forward speed of three calibration swings, from 1 to 8 |
 | Flight | Gravity, drag (0.55) and lift from spin, in 0.005 s steps |
 | Bounce | Restitution 0.75, friction 0.6 |
 | In | First bounce inside the opponent's singles court, lines included |

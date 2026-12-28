@@ -17,6 +17,18 @@ You need Xcode 16 or later and an iPhone with iOS 17 or later.
 
 The simulator has no motion sensors. The app says so there and never invents values.
 
+## Second screen
+
+In Train, tap **Screen** and turn it on. iOS asks once for access to the local network.
+
+- **Any browser:** scan the QR code with a tablet or phone, or type the address and code.
+- **Another iPhone:** install the app there too, open Train > Screen > **Be the screen**.
+
+Both devices must be in the same network. A personal hotspot works; no internet is needed.
+
+The page is built from `webscreen/` into `NikkoTennisKit/Resources/SecondScreen.html`.
+After changing it: `cd webscreen && npm install && npm run build`.
+
 ## Test
 
 ```sh

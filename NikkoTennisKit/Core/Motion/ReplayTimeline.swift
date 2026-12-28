@@ -59,8 +59,7 @@ struct ReplayTimeline: Sendable {
             let head = CoordinateMapper(calibration: manifest.calibration, geometry: manifest.geometry,
                                         headingYaw: manifest.headingYaw(at: samples[i].timestamp))
                 .pose(attitude: samples[i].attitude).headCenter
-            return BallAnimation(hitTime: entry.time, shot: entry.shot, handedness: entry.shot.handedness,
-                                 drawnHead: home + hand[i] + head)
+            return BallAnimation(hitTime: entry.time, shot: entry.shot, drawnHead: home + hand[i] + head)
         }
         markers = manifest.swings.enumerated().map { index, swing in
             Marker(id: swing.id, number: index + 1, start: replayTime(swing.start),
@@ -89,7 +88,7 @@ struct ReplayTimeline: Sendable {
 
     /// The ball to draw at a time, if any.
     func ball(at time: Double) -> BallAnimation? {
-        balls.last { $0.start <= time && time <= $0.end + 1 }
+        balls.last { $0.hitTime <= time && time <= $0.end + 1 }
     }
 
     var handedness: Handedness { manifest.calibration.handedness }

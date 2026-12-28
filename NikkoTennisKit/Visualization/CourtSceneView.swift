@@ -42,12 +42,26 @@ struct CourtFrame {
         self.pose = pose
         hand = home + displacement
         racketTrail = trail.map { home + $0 }
+        show(ball, at: time)
+    }
+
+    /// What another phone's racket looks like at one of its moments.
+    init(_ receiver: ScreenReceiver, time: Double) {
+        if let racket = receiver.racket(at: time) {
+            pose = RacketPose(orientation: racket.orientation, headCenter: .zero)
+            hand = racket.hand
+            racketTrail = receiver.trail(at: time)
+        }
+        show(receiver.visibleBall, at: time)
+    }
+
+    private mutating func show(_ ball: BallAnimation?, at time: Double) {
         guard let ball else { return }
         self.ball = ball.position(at: time)
-        ballTrail = ball.trail(at: time)
+        ballTrail = ball.trail(at: time, count: 100)
         landing = ball.landing(at: time)
-        ballWasHit = ball.outgoing != nil && time >= ball.hitTime
-        landedIn = ball.outgoing?.outcome == .good
+        ballWasHit = time >= ball.hitTime
+        landedIn = ball.outcome == .good
     }
 }
 
@@ -110,7 +124,7 @@ final class CourtSceneCoordinator: NSObject {
         axes = RacketEntity.axes()
 
         racketDots = makeDots(count: 30, radius: 0.014, color: SceneColor.gold)
-        ballDots = makeDots(count: 60, radius: 0.028, color: SceneColor.ball)
+        ballDots = makeDots(count: 100, radius: 0.05, color: SceneColor.ball)
         ball = ModelEntity(mesh: .generateSphere(radius: Float(BallPhysics.radius * Self.ballScale)),
                            materials: [UnlitMaterial(color: SceneColor.ball)])
         shadow = CourtEntity.disc(radius: 0.09, color: UIColor(white: 0.02, alpha: 1))

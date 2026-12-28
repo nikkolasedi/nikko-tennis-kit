@@ -54,7 +54,7 @@ enum SyntheticStroke {
             return MotionSample(
                 timestamp: 500 + t, attitude: attitude,
                 rotationRate: (change.axis ?? .zero) * (change.angle / (2 * h)),
-                userAcceleration: q.inverse.act(acceleration) / BallPhysics.gravity + (trueUp - believedUp),
+                userAcceleration: -q.inverse.act(acceleration) / BallPhysics.gravity + (trueUp - believedUp),
                 gravity: -believedUp)
         }
     }
@@ -112,7 +112,7 @@ final class TranslationTests: XCTestCase {
             func at(_ k: Int) -> Vector3 { samples[k].attitude.act(lever) }
             let a = (at(i + 1) + at(i - 1) - at(i) * 2) / 1e-4
             return MotionSample(timestamp: s.timestamp, attitude: s.attitude, rotationRate: s.rotationRate,
-                                userAcceleration: s.attitude.inverse.act(a) / BallPhysics.gravity, gravity: s.gravity)
+                                userAcceleration: -s.attitude.inverse.act(a) / BallPhysics.gravity, gravity: s.gravity)
         }
         let furthest = SyntheticStroke.moments(exact).map(\.tracker.displacement.magnitude).max() ?? 1
         XCTAssertLessThan(furthest, 0.02)
@@ -180,18 +180,6 @@ final class BallTests: XCTestCase {
         XCTAssertLessThan(BallPath(position: Vector3(0, 1, 11), velocity: Vector3(0, 0, -20), spin: .zero).netClearance!, 0)
     }
 
-    func testFeedArrivesAtForehandAfterOneBounce() {
-        for hand in Handedness.allCases {
-            let feed = BallFeed.forehand(hand)
-            XCTAssertEqual(feed.contactPoint.x, hand == .right ? 0.75 : -0.75, accuracy: 0.03)
-            XCTAssertEqual(feed.contactPoint.y, 0.95, accuracy: 0.08)
-            XCTAssertGreaterThan(feed.path.netClearance!, 0.1)
-            XCTAssertEqual(feed.path.bounces.filter { $0.time < feed.arrival }.count, 1)
-            XCTAssertGreaterThan(feed.arrival, 1.45, "Must leave time for three beeps")
-            XCTAssertLessThan(feed.arrival, 2.5)
-        }
-    }
-
     func testHitUsesRacketSpeedAndFaceAngle() {
         let still = BallPhysics.hit(ballVelocity: Vector3(0, 0, 10), ballSpin: .zero, racketVelocity: .zero, faceNormal: .unitZ)
         assertClose(still.velocity, Vector3(0, 0, -4), 1e-9)
@@ -213,10 +201,11 @@ final class BallTests: XCTestCase {
 final class ShotTests: XCTestCase {
     private final class Cues: @unchecked Sendable { var all: [ShotCue] = [] }
 
-    private func run(_ mode: HitMode, _ samples: [MotionSample], pressAt: Double? = nil) -> (LiveSnapshot, [ShotCue], [HeadingReference]) {
+    private func run(_ mode: HitMode, _ samples: [MotionSample], pressAt: Double? = nil,
+                     assist: BallAssist = .real) -> (LiveSnapshot, [ShotCue], [HeadingReference]) {
         let cues = Cues()
         let pipeline = TrainingPipeline(calibration: .assumedAlignment(handedness: .right), geometry: .init(),
-                                        hitMode: mode, onCue: { cues.all.append($0) })
+                                        hitMode: mode, assist: assist, onCue: { cues.all.append($0) })
         pipeline.startRecording()
         // As the app asks: recording starts upright, which sets the direction of the net.
         let q = SyntheticMotion.upright
@@ -231,56 +220,70 @@ final class ShotTests: XCTestCase {
         return (result, cues.all, pipeline.headingReferences)
     }
 
-    /// When the first ball arrives if the player is still from the start.
-    private var firstBeat: Double {
-        // Still is recognised after 0.25 s and must then last 0.6 s.
-        0.85 + BallFeed.rightForehand.arrival
-    }
+    /// Third beep when the player is still from the start: recognised after 0.25 s, held 0.5 s.
+    private let firstBeat = 0.75 + 2.0
 
-    func testAutomaticHitIsFoundAtTheBeat() throws {
-        let (live, cues, _) = run(.automatic, SyntheticStroke.samples(duration: 6, hits: [firstBeat]))
-        XCTAssertEqual(live.shots.count, 1)
-        let shot = try XCTUnwrap(live.shots.first)
-        XCTAssertEqual(try XCTUnwrap(shot.timingOffset), 0, accuracy: 0.06)
-        XCTAssertTrue(shot.contact.isReliable)
-        print("synthetic forehand: head \(shot.contact.forwardSpeed) m/s, ball \(shot.ballSpeed * 3.6) km/h, \(shot.outcome), landing \(shot.landing as Any), spin \(shot.topspin)")
-        guard case .feedStarted(let beats) = cues.first else { return XCTFail("No feed") }
-        XCTAssertEqual(beats.count, 3)
-        XCTAssertTrue(beats.allSatisfy { $0 >= 0 })
-        XCTAssertEqual(cues.prefix(2).last, .hit(shot))
-    }
-
-    func testOpeningTheFaceLiftsTheBallOverTheNet() throws {
-        func shot(_ tilt: Double) throws -> Shot {
-            try XCTUnwrap(run(.automatic, SyntheticStroke.samples(duration: 6, hits: [firstBeat], faceTilt: tilt)).0.shots.first)
+    func testRhythmHitIsFoundNearTheThirdBeep() throws {
+        for late in [-0.2, 0.0, 0.2] {
+            let (live, cues, _) = run(.automatic, SyntheticStroke.samples(duration: 6, hits: [firstBeat + late]))
+            let shot = try XCTUnwrap(live.shots.first)
+            XCTAssertEqual(try XCTUnwrap(shot.timingOffset), late, accuracy: 0.06)
+            XCTAssertEqual(cues.prefix(2), [.rhythm(beats: [0.6, 1.3, 2.0]), .hit(shot)])
+            XCTAssertLessThan(shot.ballVelocity.z, 0, "A forward swing sends the ball forward")
+            XCTAssertTrue(shot.contact.isReliable)
         }
-        let flat = try shot(0.05), open = try shot(0.45)
-        print("open face: \(open.outcome) \(open.ballSpeed * 3.6) km/h clearance \(open.netClearance as Any)")
-        XCTAssertEqual(flat.outcome, .net)
-        XCTAssertGreaterThan(open.launchAngle, flat.launchAngle)
-        XCTAssertEqual(open.outcome, .good)
     }
 
-    func testStandingStillMissesTheBall() {
-        let (live, cues, _) = run(.automatic, SyntheticStroke.samples(duration: 4, hits: [], swings: false))
+    func testNoBallBeforeTheHit() {
+        let (live, _, _) = run(.automatic, SyntheticStroke.samples(duration: 2, hits: [], swings: false))
+        XCTAssertNil(live.ball)
+        guard case .rhythm = live.stage else { return XCTFail("\(live.stage)") }
+    }
+
+    func testStandingStillIsAMissAndTheRhythmReturns() {
+        let (live, cues, _) = run(.automatic, SyntheticStroke.samples(duration: 12, hits: [], swings: false))
         XCTAssertTrue(live.shots.isEmpty)
-        XCTAssertTrue(cues.contains(.missed))
-        XCTAssertTrue(live.lastBallMissed)
-    }
-
-    func testBallsKeepComing() {
-        let (_, cues, _) = run(.automatic, SyntheticStroke.samples(duration: 12, hits: [], swings: false))
         XCTAssertGreaterThanOrEqual(cues.filter { $0 == .missed }.count, 3)
     }
 
-    func testLatePressStillFindsTheHit() throws {
+    func testEarlyOrLatePressStillFindsTheHit() throws {
         let samples = SyntheticStroke.samples(duration: 5, hits: [2])
         let onTime = try XCTUnwrap(run(.volumeButton, samples, pressAt: 2.0).0.shots.first)
-        let late = try XCTUnwrap(run(.volumeButton, samples, pressAt: 2.12).0.shots.first)
-        XCTAssertEqual(onTime.contact.timestamp, late.contact.timestamp, accuracy: 0.011)
-        XCTAssertNil(late.timingOffset)
+        for press in [1.85, 2.25] {
+            let shot = try XCTUnwrap(run(.volumeButton, samples, pressAt: press).0.shots.first)
+            XCTAssertEqual(onTime.contact.timestamp, shot.contact.timestamp, accuracy: 0.011)
+            XCTAssertNil(shot.timingOffset)
+        }
         XCTAssertTrue(run(.volumeButton, samples).0.shots.isEmpty, "No press, no ball")
         XCTAssertTrue(run(.off, samples, pressAt: 2).0.shots.isEmpty)
+    }
+
+    func testAssistCarriesAGentleSwingOverTheNetWithoutTouchingRacketData() throws {
+        let samples = SyntheticStroke.samples(duration: 5, hits: [2])
+        let real = try XCTUnwrap(run(.volumeButton, samples, pressAt: 2).0.shots.first)
+        let helped = try XCTUnwrap(run(.volumeButton, samples, pressAt: 2, assist: BallAssist(power: 2.5, lift: true)).0.shots.first)
+        XCTAssertNotEqual(real.outcome, .good)
+        XCTAssertEqual(helped.outcome, .good)
+        XCTAssertEqual(real.contact, helped.contact)
+        XCTAssertGreaterThan(helped.ballSpeed, real.ballSpeed * 2)
+    }
+
+    func testAssistNeverTurnsABackwardSwingForward() {
+        let contact = RacketMoment(timestamp: 0, headPosition: Vector3(0, 1, 11), headVelocity: Vector3(0, 0, 3),
+                                   faceNormal: .unitZ, isReliable: true)
+        let shot = Shot(mode: .volumeButton, handedness: .right, contact: contact, timingOffset: nil, clipped: false,
+                        assist: BallAssist(power: 5, lift: true))
+        XCTAssertGreaterThan(shot.ballVelocity.z, 0)
+    }
+
+    func testPowerIsLearnedFromThreeSwings() throws {
+        var learned = PowerCalibration()
+        for (moment, tracker) in SyntheticStroke.moments(SyntheticStroke.samples(duration: 14, hits: [2, 6, 10])) {
+            learned.process(moment, isStill: tracker.isStill)
+        }
+        XCTAssertEqual(learned.peaks.count, 3)
+        let power = try XCTUnwrap(learned.power)
+        XCTAssertEqual(power * learned.peaks[0], BallAssist.rallySpeed, accuracy: 1)
     }
 
     func testShotFlightIsRepeatableAndSurvivesStorage() throws {
@@ -290,7 +293,7 @@ final class ShotTests: XCTestCase {
         XCTAssertEqual(copy.flight.bounces.first?.position, shot.landing)
     }
 
-    func testReplayBallMeetsTheRacketAndLandsWhereRecorded() throws {
+    func testReplayBallLeavesTheRacketAndLandsWhereRecorded() throws {
         let samples = SyntheticStroke.samples(duration: 5, hits: [2])
         let (live, _, headings) = run(.volumeButton, samples, pressAt: 2)
         var manifest = SessionManifest(id: UUID(), startedAt: Date(), deviceModel: "", systemVersion: "", appVersion: "",
@@ -304,10 +307,56 @@ final class ShotTests: XCTestCase {
         let pose = try XCTUnwrap(timeline.pose(at: entry.time))
         let head = Court.handHome(.right) + timeline.handDisplacement(at: entry.time) + pose.headCenter
         assertClose(try XCTUnwrap(ball.position(at: entry.time)), head, 0.02)
-        assertClose(try XCTUnwrap(ball.position(at: entry.time - 0.001)), head, 0.05)
         assertClose(try XCTUnwrap(ball.landing(at: ball.end)), try XCTUnwrap(entry.shot.landing), 1e-9)
         XCTAssertNil(ball.landing(at: entry.time))
+        XCTAssertNil(ball.position(at: entry.time - 0.01))
         XCTAssertGreaterThanOrEqual(timeline.duration, ball.end)
+    }
+}
+
+/// Part of a session recorded by the player on an iPhone 12 Pro. It guards against wrong
+/// assumptions about real sensors, which made-up data can't.
+final class RealRecordingTests: XCTestCase {
+    /// Seconds into the part at which the player pressed the volume button in a real swing.
+    private static let presses = [2.61, 6.31, 11.59, 19.40, 24.27, 28.55]
+
+    private func samples() throws -> [MotionSample] {
+        try SampleFile.read(URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/real-forehands.samples"))
+    }
+
+    private let calibration = CalibrationProfile(
+        createdAt: Date(timeIntervalSince1970: 0), source: .guidedCalibration, handedness: .right,
+        deviceToRacket: Quaternion(w: 0.9945970380284107, x: -0.10282906400955684, y: 0.00479135902222191, z: 0.013414858133835696))
+
+    func testAccelerationPointsAwayFromTheTurn() throws {
+        // Turning around the hand, the phone accelerates towards the hand (-y).
+        let fast = try samples().filter { $0.angularSpeed > 5 }
+        XCTAssertGreaterThan(fast.count, 100)
+        XCTAssertLessThan(fast.map(\.physicalAcceleration.y).reduce(0, +) / Double(fast.count), -2)
+    }
+
+    func testRealForehandsGoForwardAndIn() throws {
+        let samples = try samples()
+        let pipeline = TrainingPipeline(calibration: calibration, geometry: .init(), hitMode: .volumeButton,
+                                        assist: BallAssist(power: 4, lift: true))
+        pipeline.startRecording()
+        // The first sample is the start of the original session: it sets the direction of the net.
+        var presses = Self.presses[...]
+        for sample in samples {
+            pipeline.ingest(sample)
+            if let next = presses.first, sample.timestamp - samples[1].timestamp >= next {
+                pipeline.registerPress()
+                presses.removeFirst()
+            }
+        }
+        let shots = pipeline.snapshot().shots
+        for shot in shots {
+            print("REAL fwd \(shot.contact.forwardSpeed) offset \(shot.contact.timestamp - samples[1].timestamp) ball \(shot.ballSpeed * 3.6) \(shot.outcome) x \(shot.landing?.x ?? 99) z \(shot.landing?.z ?? 99)")
+        }
+        XCTAssertEqual(shots.count, Self.presses.count)
+        XCTAssertTrue(shots.allSatisfy { $0.ballVelocity.z < 0 }, "No ball may go backwards")
+        XCTAssertGreaterThanOrEqual(shots.filter { $0.outcome == .good }.count, 4)
     }
 }
 

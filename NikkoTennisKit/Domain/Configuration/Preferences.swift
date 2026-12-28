@@ -16,6 +16,9 @@ struct Preferences: Codable, Equatable, Sendable {
     var hitMode: HitMode = .automatic
     var soundEnabled = true
     var phoneOffset = RacketGeometry().phoneOffset
+    var assistEnabled = true
+    /// Racket speed multiplier while assist is on. Learned during calibration.
+    var assistPower = 4.0
 
     init() {}
 
@@ -33,6 +36,8 @@ struct Preferences: Codable, Equatable, Sendable {
         hitMode = try c.decodeIfPresent(HitMode.self, forKey: .hitMode) ?? d.hitMode
         soundEnabled = try c.decodeIfPresent(Bool.self, forKey: .soundEnabled) ?? d.soundEnabled
         phoneOffset = try c.decodeIfPresent(Double.self, forKey: .phoneOffset) ?? d.phoneOffset
+        assistEnabled = try c.decodeIfPresent(Bool.self, forKey: .assistEnabled) ?? d.assistEnabled
+        assistPower = try c.decodeIfPresent(Double.self, forKey: .assistPower) ?? d.assistPower
     }
 
     var geometry: RacketGeometry {
@@ -47,6 +52,8 @@ struct Preferences: Codable, Equatable, Sendable {
         configuration.minimumPeakAngularSpeed = minimumPeakAngularSpeed
         return configuration
     }
+
+    var assist: BallAssist { assistEnabled ? BallAssist(power: assistPower, lift: true) : .real }
 
     /// The saved calibration, or perfect alignment clearly marked as an assumption.
     var activeCalibration: CalibrationProfile {

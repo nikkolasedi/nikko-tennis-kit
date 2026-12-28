@@ -24,7 +24,8 @@ enum SyntheticMotion {
             let centripetal = omega.dot(omega) * accelerationRadius / 9.80665
             result.append(MotionSample(
                 timestamp: startTime + time, attitude: attitude, rotationRate: omega,
-                userAcceleration: Vector3(0, -centripetal, 0),
+                // Core Motion reports the opposite of the real, inward acceleration.
+                userAcceleration: Vector3(0, centripetal, 0),
                 gravity: attitude.inverse.act(-Vector3.unitZ)))
             let dt = (1 / rate) * (1 + jitter * (generator.unit() * 2 - 1))
             // Small steps keep the integration accurate at high speed.

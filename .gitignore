@@ -5,3 +5,4 @@ xcuserdata/
 *.xcuserstate
 .swiftpm/
 *.ntks
+node_modules/

@@ -39,14 +39,49 @@ final class TrainingController {
     var isSessionActive: Bool { state != .idle }
     var hitMode: HitMode { session?.manifest.hitMode ?? preferences.value.hitMode }
 
-    /// A new ball is on its way, so the last result is out of date.
-    var ballIsComing: Bool { snapshot.ball.map { $0.outgoing == nil } ?? false }
+    /// The next rhythm is running, so the last result is out of date.
+    var rhythmHit: Double? {
+        guard state == .recording, hitMode == .automatic, case .rhythm(let hit) = snapshot.stage else { return nil }
+        return hit
+    }
+
+    /// Which beeps have just sounded.
+    var beatsOn: [Bool] {
+        guard let beats = beatTimes, let now = snapshot.latest?.timestamp else { return [] }
+        return beats.map { now >= $0 && now < $0 + 0.5 }
+    }
+
+    private var beatTimes: [Double]? {
+        guard let hit = rhythmHit else { return nil }
+        let beats = ShotConfiguration().beats
+        return beats.map { hit - (beats.last ?? 0) + $0 }
+    }
+
+    /// What the player should do now, for this phone and every other screen.
+    var hint: String {
+        switch state {
+        case .idle: return "Tap Start on the racket iPhone"
+        case .countdown: return "Hold the racket upright, facing the net"
+        case .paused: return "Paused"
+        case .recording:
+            switch hitMode {
+            case .off: return "Swing freely"
+            case .volumeButton: return "Hold still, swing, press at the hit"
+            case .automatic:
+                switch snapshot.stage {
+                case .waitingForStill: return "Hold still"
+                case .rhythm: return "Hit on the gold beep"
+                case .resting: return snapshot.lastBallMissed ? "No swing at the gold beep" : "Get ready again"
+                }
+            }
+        }
+    }
 
     /// The latest hit, once its ball has come down or hit the net.
     var decidedShot: Shot? {
         guard let shot = snapshot.shots.last else { return nil }
-        guard let ball = snapshot.ball, ball.outgoing != nil, let now = snapshot.latest?.timestamp else { return shot }
-        return shot.outcome == .net ? (now > ball.hitTime + 0.8 ? shot : nil) : (ball.landing(at: now) != nil ? shot : nil)
+        guard let ball = snapshot.ball, let now = snapshot.latest?.timestamp else { return shot }
+        return now >= ball.decided ? shot : nil
     }
 
     @ObservationIgnored private let motion: MotionService
@@ -54,6 +89,9 @@ final class TrainingController {
     @ObservationIgnored private let haptics: HapticService
     @ObservationIgnored private let store: SessionStore
     @ObservationIgnored private let sound: SoundService
+    @ObservationIgnored private let screens: ScreenServer
+    @ObservationIgnored private var screenTask: Task<Void, Never>?
+    @ObservationIgnored private var resumeScreens = false
     @ObservationIgnored let volumeButtons = VolumeButtonService()
     @ObservationIgnored private let relay = PipelineRelay()
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
@@ -65,12 +103,13 @@ final class TrainingController {
     @ObservationIgnored private var lastSample: (timestamp: TimeInterval, seen: Date)?
 
     init(motion: MotionService, preferences: PreferencesStore, haptics: HapticService, store: SessionStore,
-         sound: SoundService) {
+         sound: SoundService, screens: ScreenServer) {
         self.motion = motion
         self.preferences = preferences
         self.haptics = haptics
         self.store = store
         self.sound = sound
+        self.screens = screens
     }
 
     // MARK: Screen lifecycle
@@ -88,6 +127,9 @@ final class TrainingController {
 
 
     func enterBackground() {
+        // iOS closes network connections in the background; screens reconnect by themselves.
+        resumeScreens = screens.isOn
+        screens.stop()
         guard isSessionActive else {
             stopSensors()
             return
@@ -100,6 +142,8 @@ final class TrainingController {
     }
 
     func enterForeground() {
+        if resumeScreens { screens.start() }
+        resumeScreens = false
         // Control Center and banners only make the app inactive. The sensors kept running,
         // and restarting them would change the heading in the middle of a recording.
         guard refreshTask == nil else { return }
@@ -132,7 +176,7 @@ final class TrainingController {
         guard session != nil else {
             // Countdown before the first recording: nothing to keep.
             state = .idle
-            UIApplication.shared.isIdleTimerDisabled = false
+            UIApplication.shared.isIdleTimerDisabled = screens.isOn
             return
         }
         relay.target?.stopRecording()
@@ -144,7 +188,7 @@ final class TrainingController {
 
     func stop() {
         countdownTask?.cancel()
-        UIApplication.shared.isIdleTimerDisabled = false
+        UIApplication.shared.isIdleTimerDisabled = screens.isOn
         guard let session else {
             state = .idle
             return
@@ -205,11 +249,10 @@ final class TrainingController {
     private func handle(_ cue: ShotCue) {
         guard state == .recording else { return }
         switch cue {
-        case .feedStarted(let beats):
+        case .rhythm(let beats):
             sound.playBeats(beats)
         case .hit(let shot):
             guard shot.mode == .automatic else { return }
-            sound.cancelBeats()
             haptics.play(.ballHit)
             sound.playHit()
         case .missed:
@@ -255,7 +298,7 @@ final class TrainingController {
             let (record, writer) = try store.create(manifest)
             let pipeline = TrainingPipeline(calibration: manifest.calibration, geometry: manifest.geometry,
                                             detection: manifest.detection, sink: writer,
-                                            hitMode: settings.hitMode) { [weak self] cue in
+                                            hitMode: settings.hitMode, assist: settings.assist) { [weak self] cue in
                 Task { @MainActor [weak self] in self?.handle(cue) }
             }
             session = (record, manifest)
@@ -268,7 +311,7 @@ final class TrainingController {
             haptics.play(.trainingStarted)
         } catch {
             state = .idle
-            UIApplication.shared.isIdleTimerDisabled = false
+            UIApplication.shared.isIdleTimerDisabled = screens.isOn
             notice = "The recording couldn't be created. \(error.localizedDescription)"
             haptics.play(.warning)
         }
@@ -316,6 +359,7 @@ final class TrainingController {
                      onError: { [weak self] message in
                          Task { @MainActor [weak self] in self?.sensorError = message }
                      })
+        startStreaming()
         let started = Date()
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
@@ -329,12 +373,45 @@ final class TrainingController {
 
     private func stopSensors() {
         motion.stop()
+        screenTask?.cancel()
+        screenTask = nil
         refreshTask?.cancel()
         refreshTask = nil
         if state == .idle {
             relay.target = nil
             snapshot = LiveSnapshot()
         }
+    }
+
+    /// Sends the racket to other screens, 50 times a second while someone is watching.
+    private func startStreaming() {
+        screenTask?.cancel()
+        screenTask = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.publish()
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+
+    private func publish() {
+        // A dark or locked racket phone would end the show.
+        let staysAwake = isSessionActive || screens.isOn
+        if UIApplication.shared.isIdleTimerDisabled != staysAwake { UIApplication.shared.isIdleTimerDisabled = staysAwake }
+        guard screens.viewerCount > 0, let live = relay.target?.snapshot(), let latest = live.latest else { return }
+        let settings = preferences.value
+        screens.publish(setup: ScreenSetup(geometry: session?.manifest.geometry ?? settings.geometry, handedness: settings.handedness))
+        if let shot = live.shots.last { screens.publish(shot: shot) }
+        let q = sensorError == nil ? live.pose?.orientation : nil
+        var countdown: Int?
+        if case .countdown(let seconds) = state { countdown = seconds }
+        screens.publish(state: ScreenState(
+            time: latest.timestamp,
+            orientation: q.map { q in [q.x, q.y, q.z, q.w].map { ($0 * 10_000).rounded() / 10_000 } },
+            hand: (Court.handHome(settings.handedness) + live.handDisplacement).rounded,
+            hint: hint, countdown: countdown, isRecording: state == .recording, beats: beatTimes,
+            missed: live.lastBallMissed, ballsIn: live.shots.filter { $0.outcome == .good }.count,
+            balls: live.shots.count, shotID: live.ball == nil ? nil : live.shots.last?.id))
     }
 
     private func refresh() {

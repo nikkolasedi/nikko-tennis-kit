@@ -17,12 +17,21 @@ phone lock before every set, and keep people out of the swing area.
 ## Ball and court
 - [ ] Settings: "Hand to phone" matches the measured distance
 - [ ] Move the hand about 50 cm right and back, starting and ending still: the racket does the same
-- [ ] Rhythm: hold still, ball comes, third beep is when the ball arrives; the hit tap comes at the swing
-- [ ] No swing: "Missed", and the next ball comes
+- [ ] Rhythm: hold still, three beeps, swing on the last; tap and ball come at the swing
+- [ ] No swing: "No swing at the gold beep", and the rhythm returns
 - [ ] Volume button: every press gives a tap, sound and ball, 10 times in a row, up and down
 - [ ] The volume is back to its old level after Stop
 - [ ] Face open: ball goes higher. Face closed: lower or net. Face turned: ball goes that way
 - [ ] Replay: ball meets the racket and lands where it did live
+
+## Second screen
+- [ ] Tablet or computer opens the page from the QR code; the racket follows the phone
+- [ ] A wrong code is refused
+- [ ] Second iPhone finds the racket and connects with the code
+- [ ] Ball, landing and result match the racket phone
+- [ ] Racket phone to the Home Screen and back: the screen reconnects by itself
+- [ ] Works over the racket phone's hotspot
+- [ ] Note how far the racket trails behind on screen
 
 ## Recording
 - [ ] 10 slow and 10 normal swings, 2 to 3 s apart: note counted versus real

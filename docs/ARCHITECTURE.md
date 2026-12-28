@@ -7,6 +7,7 @@ TrainingPipeline --> SampleFileWriter (.ntks file, raw samples)
       |-- CoordinateMapper --> RacketPose --> RacketSceneView (3D)
       |-- TranslationTracker --> ShotEngine --> Shot (hit, ball flight, landing)
       |-- LowPassFilter --> SwingDetector --> SwingEvent + SwingMetrics
+      |-- ScreenServer --> web page (HTTP + WebSocket) or second iPhone (TCP + Bonjour)
       `-- LiveSnapshot --> TrainingController --> screens
 ```
 
@@ -22,7 +23,7 @@ TrainingPipeline --> SampleFileWriter (.ntks file, raw samples)
 
 - **Measured:** sensor samples and arithmetic on them.
 - **Estimated:** racket pose, hand movement, head path and speed, swing phases and contact zone.
-- **Simulated:** the ball: feed, hit, flight, net, bounce and landing. Marked in the app.
+- **Simulated:** the ball: hit, flight, net, bounce and landing. Marked in the app.
 
 ## Coordinate systems
 
@@ -42,6 +43,16 @@ when recording starts or resumes. All rotations are quaternions.
 - **Hand movement is estimated per swing.** Acceleration is integrated twice, which drifts
   quickly, so every still moment resets the speed and the hand returns to its home
   position. Replay also uses the still moment after the swing and is more accurate than live.
+- **Core Motion's acceleration is the opposite of the real one.** Pushed right, the phone
+  reads negative x. Raw samples keep the reported sign; `physicalAcceleration` turns it
+  round. A real recording in `Tests/CoreTests/Fixtures` guards this.
+- **No incoming ball.** The ball hangs in the middle of the face, at rest, at the hit.
+  Meeting a flying ball needs a position accuracy a phone doesn't have.
+- **Power assist changes only the ball**, never racket data. It multiplies racket speed and
+  pulls the launch angle towards one that lands deep. Left and right are untouched.
+- **The racket phone serves the web page itself**, so no server or internet is needed. The
+  whole flight is sent once at the hit, so it never stutters. A six-digit code keeps
+  strangers in the same network out; the connection itself is not encrypted.
 - **The hit is the moment of highest head speed towards the net**, near the beat or the
   button press. Taking the exact press would be too random: a fast racket turns about 45°
   in 0.04 s. The face angle is never corrected.
@@ -71,6 +82,10 @@ when recording starts or resumes. All rotations are quaternions.
   the landing by about 40 cm over the full court, so small calibration errors matter.
 - Strings, racket weight and the player's grip strength are not considered.
 - The heading drifts slowly; long sessions may need "Set current direction as forward".
+- Shots in sessions recorded with version 0.1 went the wrong way and are not corrected.
+- The racket on a second screen trails by at least 0.05 s plus the network's delay.
+- Browsers may dim a tablet's screen, because the page isn't served over HTTPS and so can't
+  keep it awake. Raise the tablet's auto-lock time.
 - Bluetooth headphones delay the beeps. Use the phone's speaker.
 - Two strokes less than 0.9 s apart count as one.
 - Calibration is only as good as the player's upright pose, typically a few degrees.

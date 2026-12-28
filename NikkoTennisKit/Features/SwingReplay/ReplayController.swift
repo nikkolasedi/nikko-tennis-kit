@@ -82,7 +82,7 @@ final class ReplayController {
 
     /// The hit being shown, if any.
     var currentShot: Shot? {
-        timeline?.shots.last { time >= $0.time && time <= $0.time + 5 }?.shot
+        timeline?.shots.last { time >= $0.time && time <= $0.time + 4 }?.shot
     }
 
     var currentMarker: ReplayTimeline.Marker? {

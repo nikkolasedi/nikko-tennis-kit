@@ -23,10 +23,11 @@ struct RootView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
-        .fullScreenCover(isPresented: $model.isCalibrating, onDismiss: { model.calibrationEnded() }) {
+        .fullScreenCover(isPresented: $model.isCalibrating, onDismiss: { model.coverClosed() }) {
             CalibrationView(controller: CalibrationController(
                 motion: model.motion, preferences: model.preferences, haptics: model.haptics))
         }
+        .fullScreenCover(isPresented: $model.isScreen, onDismiss: { model.coverClosed() }) { ScreenViewerView() }
         .task { await model.recover() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {

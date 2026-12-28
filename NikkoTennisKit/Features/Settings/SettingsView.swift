@@ -40,6 +40,23 @@ struct SettingsView: View {
                 .disabled(locked)
 
                 Section {
+                    Picker("Ball", selection: $preferences.value.assistEnabled) {
+                        Text("Assisted").tag(true)
+                        Text("Real").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    if preferences.value.assistEnabled {
+                        VStack(alignment: .leading) {
+                            LabeledContent("Extra power", value: String(format: "%.1f×", preferences.value.assistPower))
+                            Slider(value: $preferences.value.assistPower, in: BallAssist.powerRange, step: 0.1)
+                        }
+                    }
+                } header: { Text("Power assist") } footer: {
+                    Text("Assisted gives gentle swings more power and helps the ball over the net. Left and right stay yours. Calibration sets the power from three swings. Racket data is never changed.")
+                }
+                .disabled(locked)
+
+                Section {
                     Picker("Sampling rate", selection: $preferences.value.samplingRate) {
                         ForEach(Preferences.samplingRates, id: \.self) { Text("\(Int($0)) Hz").tag($0) }
                     }

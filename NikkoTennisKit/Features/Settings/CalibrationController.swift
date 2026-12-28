@@ -25,6 +25,9 @@ final class CalibrationController {
         case mount
         case measuring(CalibrationSession.Step)
         case review(CalibrationProfile)
+        /// Learning how hard the player swings.
+        case power(swings: Int)
+        case powerDone(Double)
     }
 
     private(set) var stage: Stage = .mount
@@ -104,11 +107,36 @@ final class CalibrationController {
 
     func recenter() { relay.target?.recenter() }
 
+    /// Saves the calibration and goes on to the swings.
     func accept() {
         guard case .review(let profile) = stage else { return }
         preferences.value.handedness = profile.handedness
         preferences.value.calibration = profile
-        end()
+        measurePower()
+    }
+
+    func measurePower() {
+        guard let pipeline = relay.target else { return }
+        // They stand ready now, so this is the direction of the net.
+        pipeline.recenter()
+        pipeline.restartPowerCalibration()
+        stage = .power(swings: 0)
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, !Task.isCancelled else { return }
+                let measured = pipeline.snapshot().powerCalibration
+                if case .power(let before) = stage, measured.peaks.count > before { haptics.play(.correctPhase) }
+                if let power = measured.power {
+                    preferences.value.assistPower = power
+                    preferences.value.assistEnabled = true
+                    stage = .powerDone(power)
+                    return
+                }
+                stage = .power(swings: measured.peaks.count)
+            }
+        }
     }
 
     /// Safe to call twice: once released, the sensors may already belong to the live view.

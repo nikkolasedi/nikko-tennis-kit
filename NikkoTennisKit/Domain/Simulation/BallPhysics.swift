@@ -68,8 +68,6 @@ struct BallPath: Equatable, Sendable {
     static let step = 0.005
 
     private(set) var points: [Vector3] = []
-    private(set) var velocities: [Vector3] = []
-    private(set) var spins: [Vector3] = []
     private(set) var bounces: [Bounce] = []
     private(set) var hitNet = false
     /// Gap between ball and net where the ball first crossed it, metres.
@@ -79,7 +77,7 @@ struct BallPath: Equatable, Sendable {
 
     init(position: Vector3, velocity: Vector3, spin: Vector3, maximumBounces: Int = 3, maximumTime: Double = 6) {
         var p = position, v = velocity, w = spin
-        points.append(p); velocities.append(v); spins.append(w)
+        points.append(p)
         let dt = Self.step
         for index in 1...Int(maximumTime / dt) {
             let before = p
@@ -108,7 +106,7 @@ struct BallPath: Equatable, Sendable {
                                             friction: BallPhysics.groundFriction)
                 bounces.append(Bounce(time: Double(index) * dt, position: p))
             }
-            points.append(p); velocities.append(v); spins.append(w)
+            points.append(p)
             if bounces.count >= maximumBounces { break }
         }
     }
@@ -125,11 +123,6 @@ struct BallPath: Equatable, Sendable {
         return points[i] + (points[i + 1] - points[i]) * share
     }
 
-    func state(at time: Double) -> (velocity: Vector3, spin: Vector3) {
-        let i = index(time).0
-        return (velocities[i], spins[i])
-    }
-
     /// Singles rules for a ball hit by the player at positive z.
     var outcome: ShotOutcome {
         if hitNet { return .net }
@@ -138,48 +131,5 @@ struct BallPath: Equatable, Sendable {
         if landing.z < -(Court.halfLength + BallPhysics.radius) { return .long }
         if abs(landing.x) > Court.singlesHalfWidth + BallPhysics.radius { return .wide }
         return .good
-    }
-}
-
-/// SIMULATED incoming ball: a gentle feed that bounces once and arrives at a
-/// comfortable forehand contact point.
-struct BallFeed: Sendable {
-    let path: BallPath
-    /// Seconds from launch to the contact point.
-    let arrival: Double
-    let contactPoint: Vector3
-
-    static let rightForehand = BallFeed(contact: Vector3(0.75, 0.95, 11.3))
-    static let leftForehand = BallFeed(contact: Vector3(-0.75, 0.95, 11.3))
-
-    static func forehand(_ handedness: Handedness) -> BallFeed {
-        handedness == .right ? rightForehand : leftForehand
-    }
-
-    private init(contact: Vector3) {
-        let start = Vector3(0, 1.2, -11)
-        var sideways = contact.x / 2
-        var up = 4.0
-        func simulate(_ up: Double) -> BallPath {
-            BallPath(position: start, velocity: Vector3(sideways, up, 13.5), spin: Vector3(60, 0, 0),
-                     maximumBounces: 3, maximumTime: 4)
-        }
-        /// Time and height at the contact plane, if the ball gets there after one bounce.
-        func arrival(_ path: BallPath) -> (time: Double, point: Vector3)? {
-            guard let i = path.points.firstIndex(where: { $0.z >= contact.z }) else { return nil }
-            let time = Double(i) * BallPath.step
-            return path.bounces.filter { $0.time < time }.count == 1 ? (time, path.points[i]) : nil
-        }
-        // Find the upward speed that brings the ball to the right height, then aim sideways.
-        for _ in 0..<3 {
-            let options = stride(from: 1.0, through: 9.0, by: 0.05).compactMap { candidate in
-                arrival(simulate(candidate)).map { (candidate, abs($0.point.y - contact.y)) }
-            }
-            up = options.min { $0.1 < $1.1 }?.0 ?? up
-            if let reached = arrival(simulate(up)) { sideways *= contact.x / reached.point.x }
-        }
-        path = simulate(up)
-        self.arrival = arrival(path)?.time ?? path.duration
-        contactPoint = path.position(at: self.arrival)
     }
 }
