@@ -203,7 +203,12 @@ export class CourtScene {
     else if (this.view === 'top') { eye = [0, 34, 1]; target = [0, 0, 0]; }
     else if (this.view === 'ball' && ball) { eye = [ball[0] * 0.7, Math.max(ball[1], 0.5) + 1.6, ball[2] + 5.5]; target = ball; }
     // Rise after the hit: from low down the far half is only a thin strip.
-    else if (ball) { eye = [0, 9, 21]; target = [0, 0, 3]; }
+    // Look up and step back for balls that fly high.
+    else if (ball) {
+      const high = Math.max(ball[1] - 4, 0) * 0.7;
+      eye = [0, 9, 21 + high];
+      target = [0, high, 3];
+    }
     const wantedTarget = new Vector3(...target);
     const offset = new Vector3(...eye).sub(wantedTarget);
     const up = new Vector3(0, 1, 0);

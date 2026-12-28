@@ -103,13 +103,18 @@ struct ScreenViewerView: View {
         }
     }
 
+    private func reach(_ shot: ScreenShot) -> String {
+        if let peak = shot.peak, peak >= ScreenShot.highFrom { return String(format: " · %.0f m high", peak) }
+        return shot.distance.map { String(format: " · %.1f m", $0) } ?? ""
+    }
+
     @ViewBuilder private var result: some View {
         if let count = client.status?.countdown {
             Text("\(count)").font(.system(size: 96, weight: .bold)).monospacedDigit().foregroundStyle(Theme.accent)
         } else if let shot = client.decidedShot {
             VStack(spacing: 4) {
                 Text(shot.title.uppercased()).font(.system(size: 52, weight: .heavy)).foregroundStyle(shot.outcome.color)
-                Text("\(Int(shot.speed.rounded())) km/h" + (shot.distance.map { String(format: " · %.1f m", $0) } ?? "")
+                Text("\(Int(shot.speed.rounded())) km/h" + reach(shot)
                      + (shot.assisted ? " · with assist" : ""))
                     .font(.headline).monospacedDigit().foregroundStyle(Theme.text)
             }

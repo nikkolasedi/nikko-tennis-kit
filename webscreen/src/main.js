@@ -94,7 +94,8 @@ function updateLabels(now) {
     setText('result', shot.title);
     $('result').style.color = shot.outcome === 'good' ? 'var(--good)' : 'var(--bad)';
     const parts = [`${Math.round(shot.speed)} km/h`];
-    if (shot.distance != null) parts.push(`${shot.distance.toFixed(1)} m`);
+    if (shot.peak >= 5) parts.push(`${Math.round(shot.peak)} m high`);
+    else if (shot.distance != null) parts.push(`${shot.distance.toFixed(1)} m`);
     if (shot.assisted) parts.push('with assist');
     setText('details', parts.join(' · '));
   } else if (state.missed) {

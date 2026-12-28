@@ -39,22 +39,26 @@ final class TrainingController {
     var isSessionActive: Bool { state != .idle }
     var hitMode: HitMode { session?.manifest.hitMode ?? preferences.value.hitMode }
 
-    /// The next rhythm is running, so the last result is out of date.
-    var rhythmHit: Double? {
-        guard state == .recording, hitMode == .automatic, case .rhythm(let hit) = snapshot.stage else { return nil }
-        return hit
+    /// The latest hit, once its ball has come down or hit the net.
+    var decidedShot: Shot? {
+        guard let shot = snapshot.shots.last else { return nil }
+        guard let ball = snapshot.ball, let now = snapshot.latest?.timestamp else { return shot }
+        return now >= ball.decided ? shot : nil
     }
+
+    /// When the beeps of the current round are due, sensor time. Nil between rounds.
+    private var beatTimes: [Double]? {
+        guard state == .recording, hitMode == .automatic, let hit = snapshot.beat else { return nil }
+        return ShotConfiguration().beats.map { hit - $0 }
+    }
+
+    /// Beeps are due or have just sounded and the ball hasn't been hit yet.
+    var isCounting: Bool { beatTimes != nil && snapshot.ball == nil && !snapshot.lastBallMissed }
 
     /// Which beeps have just sounded.
     var beatsOn: [Bool] {
         guard let beats = beatTimes, let now = snapshot.latest?.timestamp else { return [] }
         return beats.map { now >= $0 && now < $0 + 0.5 }
-    }
-
-    private var beatTimes: [Double]? {
-        guard let hit = rhythmHit else { return nil }
-        let beats = ShotConfiguration().beats
-        return beats.map { hit - (beats.last ?? 0) + $0 }
     }
 
     /// What the player should do now, for this phone and every other screen.
@@ -66,22 +70,12 @@ final class TrainingController {
         case .recording:
             switch hitMode {
             case .off: return "Swing freely"
-            case .volumeButton: return "Hold still, swing, press at the hit"
+            case .volumeButton: return "Swing and press at the hit"
             case .automatic:
-                switch snapshot.stage {
-                case .waitingForStill: return "Hold still"
-                case .rhythm: return "Hit on the gold beep"
-                case .resting: return snapshot.lastBallMissed ? "No swing at the gold beep" : "Get ready again"
-                }
+                if snapshot.lastBallMissed { return "No swing at the gold beep" }
+                return isCounting ? "Hit on the gold beep" : "Next one is coming"
             }
         }
-    }
-
-    /// The latest hit, once its ball has come down or hit the net.
-    var decidedShot: Shot? {
-        guard let shot = snapshot.shots.last else { return nil }
-        guard let ball = snapshot.ball, let now = snapshot.latest?.timestamp else { return shot }
-        return now >= ball.decided ? shot : nil
     }
 
     @ObservationIgnored private let motion: MotionService
@@ -298,7 +292,8 @@ final class TrainingController {
             let (record, writer) = try store.create(manifest)
             let pipeline = TrainingPipeline(calibration: manifest.calibration, geometry: manifest.geometry,
                                             detection: manifest.detection, sink: writer,
-                                            hitMode: settings.hitMode, assist: settings.assist) { [weak self] cue in
+                                            hitMode: settings.hitMode, assist: settings.assist,
+                                            interval: settings.rhythmInterval) { [weak self] cue in
                 Task { @MainActor [weak self] in self?.handle(cue) }
             }
             session = (record, manifest)
@@ -409,13 +404,15 @@ final class TrainingController {
             time: latest.timestamp,
             orientation: q.map { q in [q.x, q.y, q.z, q.w].map { ($0 * 10_000).rounded() / 10_000 } },
             hand: (Court.handHome(settings.handedness) + live.handDisplacement).rounded,
-            hint: hint, countdown: countdown, isRecording: state == .recording, beats: beatTimes,
+            hint: hint, countdown: countdown, isRecording: state == .recording, beats: isCounting ? beatTimes : nil,
             missed: live.lastBallMissed, ballsIn: live.shots.filter { $0.outcome == .good }.count,
             balls: live.shots.count, shotID: live.ball == nil ? nil : live.shots.last?.id))
     }
 
     private func refresh() {
         guard let pipeline = relay.target else { return }
+        // The sliders work during a session too.
+        pipeline.update(assist: preferences.value.assist, interval: preferences.value.rhythmInterval)
         snapshot = pipeline.snapshot()
         let complete = snapshot.swings.filter(\.isComplete).count
         if state == .recording, hitMode == .off, complete > announcedSwings { haptics.play(.swingCompleted) }

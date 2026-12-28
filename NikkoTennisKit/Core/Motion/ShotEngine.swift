@@ -9,46 +9,60 @@ enum ShotCue: Equatable, Sendable {
 }
 
 struct ShotConfiguration: Sendable {
-    /// Stay still this long and the next rhythm starts, s.
-    var readyDuration = 0.5
-    /// Beeps after the start, s. The last one is the hit.
-    var beats = [0.6, 1.3, 2.0]
+    /// From one hit to the next, s.
+    var interval = 4.0
+    static let intervalRange: ClosedRange<Double> = 3...8
+    /// First hit after recording starts, s.
+    var firstHit = 3.0
+    /// Beeps before the hit, s. The last one is the hit.
+    var beats = [1.4, 0.7, 0.0]
+    /// Beeps are announced this much ahead, so sound has time to start, s.
+    var notice = 0.15
+    /// Time to see the result before the next beeps, s.
+    var pause = 0.6
     /// The hit is looked for this long around the last beep, s. Generous on purpose:
     /// the rhythm only replaces the button.
     var beatWindow = 0.45
     /// Presses in real recordings were up to 0.29 s after and 0.18 s before the peak.
     var pressWindow: ClosedRange<Double> = -0.35...0.20
-    /// The head must move towards the net at least this fast in rhythm mode, m/s.
-    var minimumForwardSpeed = 1.2
-    /// The hit is over when the forward speed falls to this share of its peak.
+    /// A steep or sideways swing in rhythm mode reaches at least this head speed, m/s.
+    var minimumSpeed = 2.5
+    /// An ordinary stroke is decided once its speed towards the net falls to this share of
+    /// its peak, and must have reached at least this, m/s.
     var peakShare = 0.85
-    /// Pause after the result is known, s.
-    var pause = 1.0
+    var minimumForwardSpeed = 1.2
+    /// Any other swing is decided when it hasn't become faster for this long, s. The racket
+    /// drop before a forehand is fast too, but the stroke follows within this time.
+    var steepDelay = 0.30
+    /// Moving away from the net with more than this share of the speed is a backswing.
+    var backswingShare = 0.4
+    /// A swing whose best speed towards the net is at least this share of its top speed is
+    /// an ordinary stroke; less, and it goes up, down or sideways.
+    var forwardShare = 0.5
 }
 
 /// Decides when the racket hits the ball.
 ///
-/// The hit is the moment of highest head speed towards the net. The face angle at that
-/// moment is taken as it is, so a wrong angle sends the ball the wrong way.
+/// In an ordinary stroke the hit is the moment of highest speed towards the net. In a
+/// steep or sideways swing it is the moment of highest speed. The face angle at that moment
+/// is taken as it is, so a wrong angle sends the ball the wrong way.
+///
+/// The rhythm keeps going by itself and never waits for a certain pose.
 struct ShotEngine: Sendable {
-    enum Stage: Equatable, Sendable {
-        /// The player should hold still so the next rhythm can start.
-        case waitingForStill
-        /// The last beep is due at this sensor time.
-        case rhythm(hit: Double)
-        case resting(until: Double)
-    }
-
     let mode: HitMode
     let handedness: Handedness
-    let assist: BallAssist
-    let configuration: ShotConfiguration
+    /// May change at any time; applies to the next hit.
+    var assist: BallAssist
+    var configuration: ShotConfiguration
     private(set) var shots: [Shot] = []
     /// Latest ball, for drawing.
     private(set) var ball: BallAnimation?
     private(set) var lastMissed = false
-    private(set) var stage: Stage = .waitingForStill
+    /// When the last beep of the current round is due, sensor time. Nil between rounds.
+    private(set) var beat: Double?
 
+    private var nextBeat: Double?
+    private var isDecided = false
     private var history: [(moment: RacketMoment, clipped: Bool)] = []
     private var press: TimeInterval?
 
@@ -66,67 +80,107 @@ struct ShotEngine: Sendable {
 
     /// Drops the ball in play, for a pause.
     mutating func reset() {
-        stage = .waitingForStill
+        beat = nil
+        nextBeat = nil
+        isDecided = false
         history.removeAll()
         press = nil
         ball = nil
         lastMissed = false
     }
 
-    mutating func process(_ moment: RacketMoment, stillFor: Double, clipped: Bool) -> [ShotCue] {
-        let c = configuration
+    mutating func process(_ moment: RacketMoment, clipped: Bool) -> [ShotCue] {
         let now = moment.timestamp
         history.append((moment, clipped))
         history.removeAll { now - $0.moment.timestamp > 1 }
-
         switch mode {
         case .off:
             return []
         case .volumeButton:
-            guard let press, now >= press + c.pressWindow.upperBound else { return [] }
+            guard let press, now >= press + configuration.pressWindow.upperBound else { return [] }
             self.press = nil
-            return hit(in: (press + c.pressWindow.lowerBound)...(press + c.pressWindow.upperBound), beat: nil)
+            return hit(in: (press + configuration.pressWindow.lowerBound)...(press + configuration.pressWindow.upperBound), beat: nil)
         case .automatic:
-            switch stage {
-            case .resting(let until):
-                if now >= until { stage = .waitingForStill }
-                return []
-            case .waitingForStill:
-                guard stillFor >= c.readyDuration, let last = c.beats.last else { return [] }
-                stage = .rhythm(hit: now + last)
-                ball = nil
-                lastMissed = false
-                return [.rhythm(beats: c.beats)]
-            case .rhythm(let beat):
-                let window = (beat - c.beatWindow)...(beat + c.beatWindow)
-                guard now >= window.lowerBound else { return [] }
-                let best = bestMoment(in: window)?.moment.forwardSpeed ?? 0
-                if best >= c.minimumForwardSpeed, moment.forwardSpeed < c.peakShare * best || now >= window.upperBound {
-                    return hit(in: window, beat: beat)
-                }
-                guard now > window.upperBound else { return [] }
-                lastMissed = true
-                stage = .resting(until: now + c.pause)
-                return [.missed]
-            }
+            return keepRhythm(moment)
         }
     }
 
-    private func bestMoment(in window: ClosedRange<Double>) -> (moment: RacketMoment, clipped: Bool)? {
-        history.filter { window.contains($0.moment.timestamp) }
-            .max { $0.moment.forwardSpeed < $1.moment.forwardSpeed }
+    private mutating func keepRhythm(_ moment: RacketMoment) -> [ShotCue] {
+        let c = configuration
+        let now = moment.timestamp
+        let next = nextBeat ?? now + c.firstHit
+        nextBeat = next
+
+        guard let beat else {
+            guard now >= next - (c.beats.first ?? 0) - c.notice else { return [] }
+            self.beat = next
+            isDecided = false
+            ball = nil
+            lastMissed = false
+            return [.rhythm(beats: c.beats.map { max(next - $0 - now, 0) })]
+        }
+
+        let window = (beat - c.beatWindow)...(beat + c.beatWindow)
+        guard now >= window.lowerBound else { return [] }
+        var cues: [ShotCue] = []
+        if !isDecided {
+            if let fastest = fastest(in: window), isOver(fastest, in: window, now: moment) {
+                isDecided = true
+                cues = hit(in: window, beat: beat)
+            } else if now >= window.upperBound {
+                isDecided = true
+                lastMissed = true
+                cues = [.missed]
+            }
+        }
+        if now >= window.upperBound {
+            self.beat = nil
+            // A high ball may still be in the air: show where it lands before the next beeps.
+            let landed = (ball?.decided ?? 0) + c.pause + (c.beats.first ?? 0)
+            nextBeat = max(beat + c.interval, landed)
+        }
+        return cues
+    }
+
+    private func isOver(_ fastest: RacketMoment, in window: ClosedRange<Double>, now: RacketMoment) -> Bool {
+        let c = configuration
+        let top = swingSpeed(fastest)
+        let forward = mostForward(in: window)?.forwardSpeed ?? 0
+        let isEnding = now.timestamp >= window.upperBound
+        if forward >= max(c.minimumForwardSpeed, c.forwardShare * top) {
+            return isEnding || now.forwardSpeed < c.peakShare * forward
+        }
+        return top >= c.minimumSpeed && (isEnding || now.timestamp - fastest.timestamp >= c.steepDelay)
+    }
+
+    private func mostForward(in window: ClosedRange<Double>) -> RacketMoment? {
+        history.map(\.moment).filter { window.contains($0.timestamp) }.max { $0.forwardSpeed < $1.forwardSpeed }
+    }
+
+    /// Head speed, or zero while the racket is taken back.
+    private func swingSpeed(_ moment: RacketMoment) -> Double {
+        let speed = moment.headVelocity.magnitude
+        return moment.headVelocity.z > configuration.backswingShare * speed ? 0 : speed
+    }
+
+    private func fastest(in window: ClosedRange<Double>) -> RacketMoment? {
+        history.map(\.moment).filter { window.contains($0.timestamp) }.max { swingSpeed($0) < swingSpeed($1) }
+    }
+
+    private func contact(in window: ClosedRange<Double>) -> RacketMoment? {
+        guard let fastest = fastest(in: window) else { return nil }
+        guard let forward = mostForward(in: window), forward.forwardSpeed >= configuration.forwardShare * swingSpeed(fastest) else { return fastest }
+        return forward
     }
 
     private mutating func hit(in window: ClosedRange<Double>, beat: Double?) -> [ShotCue] {
-        guard let best = bestMoment(in: window) else { return [] }
-        let shot = Shot(mode: mode, handedness: handedness, contact: best.moment,
-                        timingOffset: beat.map { best.moment.timestamp - $0 },
+        guard let moment = contact(in: window) else { return [] }
+        let shot = Shot(mode: mode, handedness: handedness, contact: moment,
+                        timingOffset: beat.map { moment.timestamp - $0 },
                         clipped: history.contains(where: \.clipped), assist: assist)
         shots.append(shot)
-        let animation = BallAnimation(hitTime: best.moment.timestamp, shot: shot)
-        ball = animation
+        ball = BallAnimation(hitTime: moment.timestamp, shot: shot)
         lastMissed = false
-        stage = .resting(until: animation.decided + configuration.pause)
         return [.hit(shot)]
     }
 }

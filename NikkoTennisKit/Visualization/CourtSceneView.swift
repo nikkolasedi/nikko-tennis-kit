@@ -231,6 +231,11 @@ final class CourtSceneCoordinator: NSObject {
             if frame.ballWasHit {
                 wantedEye = Vector3(0, 9, 21)
                 wantedTarget = Vector3(0, 0, 4)
+                // Look up and step back for balls that fly high.
+                if let ball = frame.ball, ball.y > 4 {
+                    wantedEye.z += (ball.y - 4) * 0.7
+                    wantedTarget.y = (ball.y - 4) * 0.7
+                }
             }
         case .follow:
             if let ball = frame.ball {

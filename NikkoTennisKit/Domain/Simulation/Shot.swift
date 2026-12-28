@@ -13,7 +13,8 @@ enum HitMode: String, Codable, CaseIterable, Sendable {
 struct BallAssist: Codable, Equatable, Sendable {
     /// Multiplies racket speed when working out the ball.
     var power: Double
-    /// Pulls the launch angle towards one that clears the net and lands deep.
+    /// Pulls ordinary launch angles towards one that clears the net and lands deep. Steep
+    /// shots, up or down, are left alone.
     var lift: Bool
 
     static let real = BallAssist(power: 1, lift: false)
@@ -23,6 +24,20 @@ struct BallAssist: Codable, Equatable, Sendable {
     /// Racket head speed of a relaxed rally forehand, m/s (about 60 km/h).
     static let rallySpeed = 17.0
     static let maximumRacketSpeed = 45.0
+    /// Launch angles that get full help, and where it has faded to nothing.
+    static let fullHelp: ClosedRange<Double> = (-15.0).radians...(30.0).radians
+    static let noHelp: ClosedRange<Double> = (-30.0).radians...(50.0).radians
+
+    /// 1 for full help, 0 for none.
+    static func help(launchAngle angle: Double) -> Double {
+        if angle > fullHelp.upperBound {
+            return max(1 - (angle - fullHelp.upperBound) / (noHelp.upperBound - fullHelp.upperBound), 0)
+        }
+        if angle < fullHelp.lowerBound {
+            return max(1 - (fullHelp.lowerBound - angle) / (fullHelp.lowerBound - noHelp.lowerBound), 0)
+        }
+        return 1
+    }
 
     func racketVelocity(_ velocity: Vector3) -> Vector3 {
         let boosted = velocity * power
@@ -34,6 +49,9 @@ struct BallAssist: Codable, Equatable, Sendable {
         // Only for balls that go towards the net.
         guard lift, velocity.z < -1 else { return velocity }
         let speed = velocity.magnitude
+        let own = asin(min(max(velocity.y / speed, -1), 1))
+        let help = Self.help(launchAngle: own) * (1 - Self.keptAngleError)
+        guard help > 0 else { return velocity }
         let level = Vector3(velocity.x, 0, velocity.z).normalized ?? Vector3(0, 0, -1)
         func launch(_ angle: Double) -> Vector3 { level * (speed * cos(angle)) + .unitY * (speed * sin(angle)) }
         let target = -0.7 * Court.halfLength
@@ -45,8 +63,7 @@ struct BallAssist: Codable, Equatable, Sendable {
             // Flat first: take a higher arc only when it is clearly better.
             if miss < best.miss - 0.3 { best = (degrees.radians, miss) }
         }
-        let own = asin(min(max(velocity.y / speed, -1), 1))
-        return launch(best.angle + (own - best.angle) * Self.keptAngleError)
+        return launch(own + (best.angle - own) * help)
     }
 }
 
@@ -93,6 +110,8 @@ struct Shot: Codable, Equatable, Identifiable, Sendable {
     var landing: Vector3?
     /// Metres; negative means below the top of the net. Nil if the ball never got there.
     var netClearance: Double?
+    /// Highest point of the flight before the first bounce, m. Nil in older recordings.
+    var peakHeight: Double?
 
     init(mode: HitMode, handedness: Handedness, contact: RacketMoment, timingOffset: Double?, clipped: Bool,
          assist: BallAssist) {
@@ -114,6 +133,8 @@ struct Shot: Codable, Equatable, Identifiable, Sendable {
         outcome = path.outcome
         landing = path.bounces.first?.position
         netClearance = path.netClearance
+        let untilBounce = path.bounces.first.map { Int($0.time / BallPath.step) } ?? path.points.count
+        peakHeight = path.points.prefix(max(untilBounce, 1)).map(\.y).max()
     }
 
     var flight: BallPath { BallPath(position: ballPosition, velocity: ballVelocity, spin: ballSpin) }

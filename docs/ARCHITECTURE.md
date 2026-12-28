@@ -41,8 +41,10 @@ when recording starts or resumes. All rotations are quaternions.
 - **iOS 17** is the oldest version with both SwiftData and Observation. RealityKit is used
   through `ARView` in non-AR mode, because `RealityView` needs iOS 18.
 - **Hand movement is estimated per swing.** Acceleration is integrated twice, which drifts
-  quickly, so every still moment resets the speed and the hand returns to its home
-  position. Replay also uses the still moment after the swing and is more accurate than live.
+  quickly, so the speed left over at the next still moment is taken as error and removed,
+  shared out evenly over the movement. In a real rhythm session this cut the error from about
+  1.5 m to 0.3 m per swing. The racket stays where the hand stops. Each new movement also
+  drops 40% of the old offset, or the rest would add up. Replay also uses the still moment after the swing and is more accurate than live.
 - **Core Motion's acceleration is the opposite of the real one.** Pushed right, the phone
   reads negative x. Raw samples keep the reported sign; `physicalAcceleration` turns it
   round. A real recording in `Tests/CoreTests/Fixtures` guards this.
@@ -53,8 +55,10 @@ when recording starts or resumes. All rotations are quaternions.
 - **The racket phone serves the web page itself**, so no server or internet is needed. The
   whole flight is sent once at the hit, so it never stutters. A six-digit code keeps
   strangers in the same network out; the connection itself is not encrypted.
-- **The hit is the moment of highest head speed towards the net**, near the beat or the
-  button press. Taking the exact press would be too random: a fast racket turns about 45°
+- **The rhythm never waits for a pose.** It only waits for a high ball to land.
+- **The hit is the moment of highest head speed towards the net**, or simply of highest
+  speed when a swing goes up, down or sideways. Only the time near the beat or the press counts.
+  Taking the exact press would be too random: a fast racket turns about 45°
   in 0.04 s. The face angle is never corrected.
 - **Shots store the ball's launch, not its path.** The flight is recomputed, always the same.
 - **Volume buttons** are read from volume changes, because the official API only works with
@@ -76,10 +80,13 @@ when recording starts or resumes. All rotations are quaternions.
   detection of clipping is itself a rule of thumb.
 - "Estimated contact zone" is 0.03 s either side of peak angular speed. There is no ball,
   so contact can't be known.
-- Hand movement is off by roughly 10 to 40 cm per swing, more after fast swings or without
-  a still moment before. Walking isn't tracked. This is an expectation, not yet measured.
+- Hand movement is off by roughly 10 to 50 cm per swing, more without a pause of about a
+  quarter of a second between swings. Walking isn't tracked. This is an expectation, not yet measured.
 - The ball assumes a centre hit, a hard court and an average racket. 1° of face angle moves
   the landing by about 40 cm over the full court, so small calibration errors matter.
+- For steep and sideways swings the tap comes up to 0.3 s late in rhythm mode, because the
+  racket drop before a forehand looks the same at first.
+- Spin does not slow down in the air. Off-centre hits and wind are not simulated.
 - Strings, racket weight and the player's grip strength are not considered.
 - The heading drifts slowly; long sessions may need "Set current direction as forward".
 - Shots in sessions recorded with version 0.1 went the wrong way and are not corrected.

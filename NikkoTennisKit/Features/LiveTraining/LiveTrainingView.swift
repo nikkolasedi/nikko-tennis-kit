@@ -16,6 +16,7 @@ struct LiveTrainingView: View {
                 tools
                 notices
                 if training.state == .idle { modePicker }
+                if training.hitMode != .off { adjustments }
                 metrics
                 controls
             }
@@ -83,7 +84,7 @@ struct LiveTrainingView: View {
 
     @ViewBuilder private var result: some View {
         if training.isSessionActive {
-            if training.rhythmHit != nil {
+            if training.isCounting {
                 BeatDots(on: training.beatsOn)
             } else if training.snapshot.lastBallMissed {
                 Text("No swing at the gold beep").font(.callout.weight(.semibold)).foregroundStyle(Theme.warning)
@@ -151,6 +152,31 @@ struct LiveTrainingView: View {
         }
     }
 
+    /// In reach during a session too; they count from the next hit.
+    private var adjustments: some View {
+        @Bindable var preferences = model.preferences
+        return HStack(spacing: 16) {
+            adjustment("Power", value: preferences.value.assistPower < 1.05 ? "Real" : String(format: "%.1f×", preferences.value.assistPower),
+                       slider: Slider(value: $preferences.value.assistPower, in: BallAssist.powerRange, step: 0.5))
+            if training.hitMode == .automatic {
+                adjustment("Hit every", value: String(format: "%.1f s", preferences.value.rhythmInterval),
+                           slider: Slider(value: $preferences.value.rhythmInterval, in: ShotConfiguration.intervalRange, step: 0.5))
+            }
+        }
+    }
+
+    private func adjustment(_ title: String, value: String, slider: some View) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(title).foregroundStyle(Theme.secondaryText)
+                Spacer()
+                Text(value).monospacedDigit().foregroundStyle(Theme.accent)
+            }
+            .font(.caption.weight(.semibold))
+            slider.accessibilityLabel(title).accessibilityValue(value)
+        }
+    }
+
     @ViewBuilder private var modePicker: some View {
         @Bindable var preferences = model.preferences
         VStack(spacing: 6) {
@@ -166,8 +192,8 @@ struct LiveTrainingView: View {
 
     private var modeHint: String {
         switch model.preferences.value.hitMode {
-        case .automatic: return "Hold still. After three beeps, hit on the last one. No button needed."
-        case .volumeButton: return "Hold still, swing, and press a volume button at the hit."
+        case .automatic: return "Three beeps, hit on the last one. It keeps going by itself."
+        case .volumeButton: return "Swing and press a volume button at the hit."
         case .off: return "Records swings without a ball."
         }
     }

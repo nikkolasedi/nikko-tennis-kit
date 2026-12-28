@@ -47,6 +47,8 @@ struct ScreenState: Codable, Equatable, Sendable {
 /// The SIMULATED flight, sent once right after the hit so it never stutters.
 struct ScreenShot: Codable, Equatable, Sendable {
     static let step = 0.02
+    /// From this height on the peak is shown instead of the distance, m.
+    static let highFrom = 5.0
 
     var id: UUID
     var hitTime: Double
@@ -59,6 +61,8 @@ struct ScreenShot: Codable, Equatable, Sendable {
     var speed: Double
     var distance: Double?
     var assisted: Bool
+    /// Highest point before the first bounce, m.
+    var peak: Double?
 
     init(_ shot: Shot) {
         id = shot.id
@@ -73,6 +77,7 @@ struct ScreenShot: Codable, Equatable, Sendable {
         speed = shot.ballSpeed * 3.6
         distance = shot.distance
         assisted = shot.assist.map { $0 != .real } ?? false
+        peak = shot.peakHeight
     }
 
     var animation: BallAnimation {

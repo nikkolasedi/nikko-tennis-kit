@@ -16,7 +16,8 @@ struct LiveSnapshot: Sendable {
     var shots: [Shot] = []
     var lastBallMissed = false
     var ball: BallAnimation?
-    var stage: ShotEngine.Stage = .waitingForStill
+    /// When the last beep of the current round is due, sensor time.
+    var beat: Double?
     /// Swings measured for power assist.
     var powerCalibration = PowerCalibration()
     var storageError: String?
@@ -50,11 +51,13 @@ final class TrainingPipeline: @unchecked Sendable {
 
     init(calibration: CalibrationProfile, geometry: RacketGeometry,
          detection: SwingDetectionConfiguration = .init(), sink: SampleSink? = nil,
-         hitMode: HitMode = .off, assist: BallAssist = .real, trailDuration: Double = 0.6,
+         hitMode: HitMode = .off, assist: BallAssist = .real, interval: Double = ShotConfiguration().interval,
+         trailDuration: Double = 0.6,
          onCue: (@Sendable (ShotCue) -> Void)? = nil) {
         self.onCue = onCue
         home = Court.handHome(calibration.handedness)
         engine = ShotEngine(mode: hitMode, handedness: calibration.handedness, assist: assist)
+        engine.configuration.interval = interval
         self.calibration = calibration
         self.sink = sink
         self.trailDuration = trailDuration
@@ -130,7 +133,7 @@ final class TrainingPipeline: @unchecked Sendable {
         state.statistics.averageAngularSpeed = clock.activeDuration > 0 ? speedIntegral / clock.activeDuration : 0
         state.statistics.peakAngularSpeed = max(state.statistics.peakAngularSpeed, speed)
 
-        let cues = engine.process(moment, stillFor: tracker.stillFor, clipped: clipped)
+        let cues = engine.process(moment, clipped: clipped)
         updateShots()
         return cues
     }
@@ -139,7 +142,15 @@ final class TrainingPipeline: @unchecked Sendable {
         state.shots = engine.shots
         state.lastBallMissed = engine.lastMissed
         state.ball = engine.ball
-        state.stage = engine.stage
+        state.beat = engine.beat
+    }
+
+    /// Takes effect with the next hit.
+    func update(assist: BallAssist, interval: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        engine.assist = assist
+        engine.configuration.interval = interval
     }
 
     func restartPowerCalibration() {
@@ -179,7 +190,8 @@ final class TrainingPipeline: @unchecked Sendable {
         }
     }
 
-    /// The racket's current direction becomes "forward".
+    /// The racket's current direction becomes "forward" and the hand goes back to its home
+    /// position.
     func recenter() {
         lock.lock()
         defer { lock.unlock() }

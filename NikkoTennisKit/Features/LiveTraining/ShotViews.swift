@@ -4,6 +4,11 @@ extension ShotOutcome {
     var color: Color { self == .good ? Theme.success : Theme.error }
 }
 
+extension Shot {
+    /// Peak height, if it is what makes the shot interesting.
+    var highPeak: Double? { peakHeight.flatMap { $0 >= ScreenShot.highFrom ? $0 : nil } }
+}
+
 /// Short result of a hit, as on a golf simulator.
 struct ShotBadge: View {
     let shot: Shot
@@ -12,7 +17,11 @@ struct ShotBadge: View {
         HStack(spacing: 12) {
             Text(shot.outcome.title.uppercased()).font(.headline.weight(.heavy)).foregroundStyle(shot.outcome.color)
             Text("\(Format.kilometresPerHour(shot.ballSpeed)) km/h")
-            if let distance = shot.distance { Text(String(format: "%.1f m", distance)) }
+            if let height = shot.highPeak {
+                Text(String(format: "%.0f m high", height))
+            } else if let distance = shot.distance {
+                Text(String(format: "%.1f m", distance))
+            }
         }
         .font(.callout.weight(.semibold)).monospacedDigit()
         .foregroundStyle(Theme.text)
@@ -38,6 +47,7 @@ struct ShotCard: View {
                 row("Ball speed", "\(Format.kilometresPerHour(shot.ballSpeed)) km/h")
                 row("Launch angle", Format.angle(shot.launchAngle))
                 row("Power assist", shot.assist.map { $0 == .real ? "Off" : String(format: "%.1f×", $0.power) } ?? "Off")
+                if let peak = shot.peakHeight { row("Highest point", String(format: "%.1f m", peak)) }
                 row(shot.topspin >= 0 ? "Topspin" : "Backspin", "\(Int(abs(shot.topspin) * 60 / (2 * .pi))) rpm")
                 if let clearance = shot.netClearance { row("Over the net", "\(Format.centimetres(clearance)) cm") }
                 if let distance = shot.distance { row("Distance to bounce", String(format: "%.1f m", distance)) }

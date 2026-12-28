@@ -130,7 +130,6 @@ final class CalibrationController {
                 if case .power(let before) = stage, measured.peaks.count > before { haptics.play(.correctPhase) }
                 if let power = measured.power {
                     preferences.value.assistPower = power
-                    preferences.value.assistEnabled = true
                     stage = .powerDone(power)
                     return
                 }

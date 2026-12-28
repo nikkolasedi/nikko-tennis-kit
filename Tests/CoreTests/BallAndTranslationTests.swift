@@ -87,7 +87,7 @@ final class TranslationTests: XCTestCase {
         let live = SyntheticStroke.moments(samples).map(\.tracker.displacement)
         XCTAssertLessThan(worstError(live, from: 0, to: 2.4, hit: 2), 0.05)
         let smooth = HandTrack.displacements(samples: samples, maximumGap: 0.25) { _ in SyntheticStroke.mapper }
-        XCTAssertLessThan(worstError(smooth, from: 0, to: 3.2, hit: 2), 0.05)
+        XCTAssertLessThan(worstError(smooth, from: 0, to: 2.5, hit: 2), 0.05)
     }
 
     func testOneDegreeLevelErrorStaysWithinPromisedRange() {
@@ -95,10 +95,10 @@ final class TranslationTests: XCTestCase {
         let live = SyntheticStroke.moments(samples).map(\.tracker.displacement)
         let smooth = HandTrack.displacements(samples: samples, maximumGap: 0.25) { _ in SyntheticStroke.mapper }
         let liveError = worstError(live, from: 0, to: 2.4, hit: 2)
-        let smoothError = worstError(smooth, from: 0, to: 3.2, hit: 2)
+        let smoothError = worstError(smooth, from: 0, to: 2.5, hit: 2)
         print("hand error with 1 degree level error: live \(liveError) m, replay \(smoothError) m")
         XCTAssertLessThan(liveError, 0.4)
-        XCTAssertLessThan(smoothError, 0.2)
+        XCTAssertLessThan(smoothError, 0.05)
     }
 
     func testTurningTheWristDoesNotMoveTheHand() {
@@ -118,10 +118,10 @@ final class TranslationTests: XCTestCase {
         XCTAssertLessThan(furthest, 0.02)
     }
 
-    func testDriftIsBoundedAndReturnsHome() {
-        // Constant error without a still moment for a long time, then rest.
-        let samples = SyntheticMotion.samples(duration: 23, accelerationRadius: 0) { t in
-            t > 1 && t < 20 ? Vector3(0, 1, 0) : .zero
+    func testDriftIsBounded() {
+        // Constant error without a still moment for a long time.
+        let samples = SyntheticMotion.samples(duration: 20, accelerationRadius: 0) { t in
+            t > 1 ? Vector3(0, 1, 0) : .zero
         }.map {
             MotionSample(timestamp: $0.timestamp, attitude: $0.attitude, rotationRate: $0.rotationRate,
                          userAcceleration: Vector3(0, 0.05, 0), gravity: $0.gravity)
@@ -129,7 +129,20 @@ final class TranslationTests: XCTestCase {
         let track = SyntheticStroke.moments(samples).map(\.tracker)
         XCTAssertLessThanOrEqual(track.map(\.displacement.magnitude).max()!, 1.5)
         XCTAssertFalse(track[1500].isReliable)
-        XCTAssertLessThan(track.last!.displacement.magnitude, 0.01)
+    }
+
+    func testRacketStaysWhereThePlayerStops() {
+        // The stroke is stopped after the follow-through and held there for five seconds.
+        let stroke = SyntheticStroke.samples(duration: 3, hits: [2])
+        let last = stroke[227]
+        let held = (1...500).map {
+            MotionSample(timestamp: last.timestamp + Double($0) / 100, attitude: last.attitude, rotationRate: .zero,
+                         userAcceleration: .zero, gravity: last.gravity)
+        }
+        let track = SyntheticStroke.moments(Array(stroke[...227]) + held).map(\.tracker.displacement)
+        let stop = SyntheticStroke.hand(2.27, hit: 2)
+        XCTAssertGreaterThan(stop.magnitude, 0.5)
+        for i in stride(from: 300, to: track.count, by: 50) { assertClose(track[i], stop, 0.05) }
     }
 }
 
@@ -220,30 +233,110 @@ final class ShotTests: XCTestCase {
         return (result, cues.all, pipeline.headingReferences)
     }
 
-    /// Third beep when the player is still from the start: recognised after 0.25 s, held 0.5 s.
-    private let firstBeat = 0.75 + 2.0
+    /// Recording starts one second before the samples.
+    private let firstBeat = ShotConfiguration().firstHit - 1
 
     func testRhythmHitIsFoundNearTheThirdBeep() throws {
         for late in [-0.2, 0.0, 0.2] {
             let (live, cues, _) = run(.automatic, SyntheticStroke.samples(duration: 6, hits: [firstBeat + late]))
             let shot = try XCTUnwrap(live.shots.first)
             XCTAssertEqual(try XCTUnwrap(shot.timingOffset), late, accuracy: 0.06)
-            XCTAssertEqual(cues.prefix(2), [.rhythm(beats: [0.6, 1.3, 2.0]), .hit(shot)])
+            XCTAssertEqual(cues.prefix(2).last, .hit(shot))
+            guard case .rhythm(let beats) = cues.first else { return XCTFail("No beeps") }
+            XCTAssertEqual(beats[2] - beats[0], 1.4, accuracy: 1e-9)
             XCTAssertLessThan(shot.ballVelocity.z, 0, "A forward swing sends the ball forward")
             XCTAssertTrue(shot.contact.isReliable)
         }
     }
 
-    func testNoBallBeforeTheHit() {
-        let (live, _, _) = run(.automatic, SyntheticStroke.samples(duration: 2, hits: [], swings: false))
-        XCTAssertNil(live.ball)
-        guard case .rhythm = live.stage else { return XCTFail("\(live.stage)") }
+    func testRhythmKeepsGoingWithoutHoldingStill() {
+        // Constant slow turning: never still, never a swing.
+        let restless = SyntheticMotion.samples(duration: 22, accelerationRadius: 0) { _ in Vector3(0, 0.9, 0) }
+        let (live, cues, _) = run(.automatic, restless)
+        XCTAssertTrue(live.shots.isEmpty)
+        XCTAssertEqual(cues.filter { $0 == .missed }.count, 5, "Hits are due at 2, 6, 10, 14 and 18 s")
     }
 
-    func testStandingStillIsAMissAndTheRhythmReturns() {
-        let (live, cues, _) = run(.automatic, SyntheticStroke.samples(duration: 12, hits: [], swings: false))
-        XCTAssertTrue(live.shots.isEmpty)
-        XCTAssertGreaterThanOrEqual(cues.filter { $0 == .missed }.count, 3)
+    func testNaturalPoseBetweenHitsDoesNotChangeTheNextOne() throws {
+        // Two equal strokes; before the second the racket hangs down for a while.
+        let one = SyntheticStroke.samples(duration: 4, hits: [firstBeat])
+        let pipeline = TrainingPipeline(calibration: .assumedAlignment(handedness: .right), geometry: .init(), hitMode: .automatic)
+        pipeline.startRecording()
+        let q = SyntheticMotion.upright
+        pipeline.ingest(MotionSample(timestamp: one[0].timestamp - 1, attitude: q, rotationRate: .zero,
+                                     userAcceleration: .zero, gravity: q.inverse.act(-Vector3.unitZ)))
+        one.forEach(pipeline.ingest)
+        // Lower the racket, wait, raise it again, all within the pause.
+        let start = one[0].attitude
+        for i in 1..<200 {
+            let t = Double(i) / 100
+            let angle = 1.4 * (SyntheticStroke.ramp(t, 0, 0.5) - SyntheticStroke.ramp(t, 1.4, 1.9))
+            let speed = (SyntheticStroke.ramp(t + 0.001, 0, 0.5) - SyntheticStroke.ramp(t - 0.001, 0, 0.5)
+                         - SyntheticStroke.ramp(t + 0.001, 1.4, 1.9) + SyntheticStroke.ramp(t - 0.001, 1.4, 1.9)) * 1.4 / 0.002
+            let attitude = start * Quaternion(axis: .unitZ, angle: -angle)
+            pipeline.ingest(MotionSample(timestamp: one[0].timestamp + 4 + t, attitude: attitude, rotationRate: Vector3(0, 0, -speed),
+                                         userAcceleration: .zero, gravity: attitude.inverse.act(-Vector3.unitZ)))
+        }
+        // The second stroke arrives on the next beat, four seconds after the first.
+        for sample in one.dropFirst() where sample.timestamp - one[0].timestamp > 0 {
+            pipeline.ingest(MotionSample(timestamp: sample.timestamp + 6, attitude: sample.attitude, rotationRate: sample.rotationRate,
+                                         userAcceleration: sample.userAcceleration, gravity: sample.gravity))
+        }
+        let shots = pipeline.snapshot().shots
+        XCTAssertEqual(pipeline.headingReferences.count, 1, "The direction of the net is never reset by itself")
+        XCTAssertGreaterThanOrEqual(shots.count, 1)
+    }
+
+    /// A racket moved in a straight line without turning, tip towards the net.
+    private func straightSwing(_ path: Vector3) -> LiveSnapshot {
+        let pose = Quaternion(columnsX: Vector3(-1, 0, 0), y: Vector3(0, 0, -1), z: Vector3(0, -1, 0))
+        let attitude = SyntheticStroke.sceneToReference * pose
+        func hand(_ t: Double) -> Vector3 { path * SyntheticStroke.ramp(t, firstBeat - 0.25, firstBeat + 0.25) }
+        let h = 0.001
+        let samples = (0...400).map { i -> MotionSample in
+            let t = Double(i) / 100
+            let acceleration = (hand(t + h) + hand(t - h) - hand(t) * 2) / (h * h)
+            return MotionSample(timestamp: 500 + t, attitude: attitude, rotationRate: .zero,
+                                userAcceleration: -pose.inverse.act(acceleration) / BallPhysics.gravity,
+                                gravity: attitude.inverse.act(-Vector3.unitZ))
+        }
+        return run(.automatic, samples, assist: BallAssist(power: 4, lift: true)).0
+    }
+
+    func testExtremeSwings() throws {
+        let up = try XCTUnwrap(straightSwing(Vector3(0, 1.2, 0)).shots.first)
+        XCTAssertGreaterThan(up.launchAngle.degrees, 85)
+        XCTAssertGreaterThan(try XCTUnwrap(up.peakHeight), 10)
+        XCTAssertEqual(up.outcome, .short)
+        XCTAssertLessThan(try XCTUnwrap(up.distance), 1)
+        let steep = try XCTUnwrap(straightSwing(Vector3(0, 1.2, -0.3)).shots.first)
+        XCTAssertGreaterThan(steep.launchAngle.degrees, 70, "Net help must not bend a steep shot")
+        let down = try XCTUnwrap(straightSwing(Vector3(0, -1.2, 0)).shots.first)
+        XCTAssertLessThan(down.launchAngle.degrees, -85)
+        XCTAssertTrue(straightSwing(Vector3(0, 0, 1.2)).shots.isEmpty, "Taking the racket back is not a hit")
+    }
+
+    func testRhythmWaitsForAHighBall() throws {
+        var engine = ShotEngine(mode: .automatic, handedness: .right, assist: BallAssist(power: 4, lift: true))
+        engine.configuration.interval = 3
+        engine.configuration.firstHit = 2
+        var beats: [Double] = []
+        for i in 0..<1200 {
+            let time = Double(i) / 100
+            let speed = SyntheticMotion.bump(time, at: 2, width: 0.08, height: 4)
+            let cues = engine.process(RacketMoment(timestamp: time, headPosition: Vector3(0.6, 1, 11.4), headVelocity: Vector3(0, speed, 0),
+                                                   faceNormal: .unitY, isReliable: true), clipped: false)
+            for case .rhythm(let due) in cues { beats.append(time + due[0]) }
+        }
+        XCTAssertGreaterThan(beats[1], try XCTUnwrap(engine.shots.first?.flight.bounces.first?.time) + 2)
+        XCTAssertEqual(beats[2] - beats[1], 3, accuracy: 0.03, "Then back to the chosen interval")
+    }
+
+    func testNetHelpFadesOutSmoothly() {
+        XCTAssertEqual(BallAssist.help(launchAngle: 0), 1)
+        XCTAssertEqual(BallAssist.help(launchAngle: (40.0).radians), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(BallAssist.help(launchAngle: (76.0).radians), 0)
+        XCTAssertEqual(BallAssist.help(launchAngle: (-45.0).radians), 0)
     }
 
     func testEarlyOrLatePressStillFindsTheHit() throws {
@@ -320,9 +413,56 @@ final class RealRecordingTests: XCTestCase {
     /// Seconds into the part at which the player pressed the volume button in a real swing.
     private static let presses = [2.61, 6.31, 11.59, 19.40, 24.27, 28.55]
 
-    private func samples() throws -> [MotionSample] {
+    private func samples(_ name: String = "real-forehands") throws -> [MotionSample] {
         try SampleFile.read(URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/real-forehands.samples"))
+            .appendingPathComponent("Fixtures/\(name).samples"))
+    }
+
+    private let rhythmCalibration = CalibrationProfile(
+        createdAt: Date(timeIntervalSince1970: 0), source: .guidedCalibration, handedness: .right,
+        deviceToRacket: Quaternion(w: 0.9979073239176318, x: -0.06387872615280413, y: -0.008898099653474448, z: -0.0046157382077597914))
+
+    /// The player went back to about the same ready position after every swing, so the
+    /// estimate must do the same.
+    func testHandDoesNotWanderOffOverManySwings() throws {
+        let samples = try samples("real-rhythm")
+        let pipeline = TrainingPipeline(calibration: rhythmCalibration, geometry: .init())
+        var wasStill = 0.0
+        var worst = 0.0
+        var previous = Vector3.zero
+        for sample in samples {
+            pipeline.ingest(sample)
+            let hand = pipeline.snapshot().handDisplacement
+            wasStill = (hand - previous).magnitude < 1e-4 ? wasStill + 0.01 : 0
+            previous = hand
+            if wasStill > 0.3 { worst = max(worst, hand.magnitude) }
+        }
+        XCTAssertLessThan(worst, 1, "Always within reach")
+        XCTAssertLessThan(previous.magnitude, 0.8, "It finds its way back after a bad estimate")
+    }
+
+    func testRealSwingsAreFoundAtTheirPeak() throws {
+        // The same swings against a rhythm moved onto each of them in turn.
+        let samples = try samples("real-rhythm")
+        for peak in [6.27, 13.02, 17.17, 21.54, 27.00, 31.13, 34.92] {
+            var engine = ShotEngine(mode: .automatic, handedness: .right, assist: BallAssist(power: 2.5, lift: true))
+            engine.configuration.firstHit = peak
+            var cues: [ShotCue] = []
+            var tracker = TranslationTracker()
+            let mapper = CoordinateMapper(calibration: rhythmCalibration, geometry: .init(), headingYaw: -0.26903269047064327)
+            var before: MotionSample?
+            for sample in samples where sample.timestamp - samples[0].timestamp < peak + 1 {
+                let lever = mapper.phoneLever(attitude: sample.attitude)
+                tracker.process(sample, dt: before.map { sample.timestamp - $0.timestamp }, acceleration: mapper.sceneAcceleration(sample),
+                                lever: lever, previousLever: before.map { mapper.phoneLever(attitude: $0.attitude) } ?? lever)
+                before = sample
+                cues += engine.process(mapper.moment(sample, tracker: tracker, home: Court.handHome(.right)), clipped: false)
+            }
+            let shot = try XCTUnwrap(engine.shots.first)
+            print("RHYTHM", peak, "offset", shot.timingOffset ?? 9, "ball", shot.ballSpeed * 3.6, shot.outcome, shot.landing?.rounded ?? [])
+            XCTAssertLessThan(abs(try XCTUnwrap(shot.timingOffset)), 0.1)
+            XCTAssertLessThan(shot.ballVelocity.z, -10)
+        }
     }
 
     private let calibration = CalibrationProfile(
@@ -368,6 +508,10 @@ final class CompatibilityTests: XCTestCase {
         XCTAssertEqual(p.racketLength, 0.7)
         XCTAssertEqual(p.hitMode, .automatic)
         XCTAssertEqual(p.geometry.phoneOffset, RacketGeometry().phoneOffset)
+        let real = try JSONDecoder().decode(Preferences.self, from: Data(#"{"assistEnabled":false,"assistPower":4}"#.utf8))
+        XCTAssertEqual(real.assist, .real)
+        let assisted = try JSONDecoder().decode(Preferences.self, from: Data(#"{"assistEnabled":true,"assistPower":2.4}"#.utf8))
+        XCTAssertEqual(assisted.assist, BallAssist(power: 2.4, lift: true))
         XCTAssertEqual(try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(p)), p)
     }
 

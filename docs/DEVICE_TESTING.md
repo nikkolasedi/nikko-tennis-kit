@@ -17,7 +17,10 @@ phone lock before every set, and keep people out of the swing area.
 ## Ball and court
 - [ ] Settings: "Hand to phone" matches the measured distance
 - [ ] Move the hand about 50 cm right and back, starting and ending still: the racket does the same
-- [ ] Rhythm: hold still, three beeps, swing on the last; tap and ball come at the swing
+- [ ] Rhythm: three beeps, swing on the last; tap and ball come at the swing; it keeps going by itself
+- [ ] After a hit, hold the racket in any pose: it stays there on screen and the next hit still goes where you aim
+- [ ] Straight up, straight down and sideways swings send the ball that way
+- [ ] Power and rhythm sliders work during a session
 - [ ] No swing: "No swing at the gold beep", and the rhythm returns
 - [ ] Volume button: every press gives a tap, sound and ball, 10 times in a row, up and down
 - [ ] The volume is back to its old level after Stop

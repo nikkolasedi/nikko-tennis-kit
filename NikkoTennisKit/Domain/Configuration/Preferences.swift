@@ -16,9 +16,12 @@ struct Preferences: Codable, Equatable, Sendable {
     var hitMode: HitMode = .automatic
     var soundEnabled = true
     var phoneOffset = RacketGeometry().phoneOffset
-    var assistEnabled = true
-    /// Racket speed multiplier while assist is on. Learned during calibration.
-    var assistPower = 4.0
+    /// Racket speed multiplier for the ball; 1 is real. Learned during calibration.
+    var assistPower = 3.0
+    /// Helps ordinary shots over the net.
+    var netHelp = true
+    /// From one hit to the next in rhythm mode, s.
+    var rhythmInterval = ShotConfiguration().interval
 
     init() {}
 
@@ -36,8 +39,11 @@ struct Preferences: Codable, Equatable, Sendable {
         hitMode = try c.decodeIfPresent(HitMode.self, forKey: .hitMode) ?? d.hitMode
         soundEnabled = try c.decodeIfPresent(Bool.self, forKey: .soundEnabled) ?? d.soundEnabled
         phoneOffset = try c.decodeIfPresent(Double.self, forKey: .phoneOffset) ?? d.phoneOffset
-        assistEnabled = try c.decodeIfPresent(Bool.self, forKey: .assistEnabled) ?? d.assistEnabled
-        assistPower = try c.decodeIfPresent(Double.self, forKey: .assistPower) ?? d.assistPower
+        // Version 0.3 had one switch for both kinds of help.
+        let wasReal = try decoder.container(keyedBy: OldKeys.self).decodeIfPresent(Bool.self, forKey: .assistEnabled) == false
+        assistPower = wasReal ? 1 : try c.decodeIfPresent(Double.self, forKey: .assistPower) ?? d.assistPower
+        netHelp = try c.decodeIfPresent(Bool.self, forKey: .netHelp) ?? !wasReal
+        rhythmInterval = try c.decodeIfPresent(Double.self, forKey: .rhythmInterval) ?? d.rhythmInterval
     }
 
     var geometry: RacketGeometry {
@@ -53,7 +59,9 @@ struct Preferences: Codable, Equatable, Sendable {
         return configuration
     }
 
-    var assist: BallAssist { assistEnabled ? BallAssist(power: assistPower, lift: true) : .real }
+    private enum OldKeys: String, CodingKey { case assistEnabled }
+
+    var assist: BallAssist { BallAssist(power: assistPower, lift: netHelp) }
 
     /// The saved calibration, or perfect alignment clearly marked as an assumption.
     var activeCalibration: CalibrationProfile {

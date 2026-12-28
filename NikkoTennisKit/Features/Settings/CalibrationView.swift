@@ -100,7 +100,7 @@ struct CalibrationView: View {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 72, weight: .bold)).foregroundStyle(Theme.success)
             Text("Ready to play").font(.largeTitle.weight(.bold)).foregroundStyle(Theme.text)
             Text(value > 1.05
-                 ? "Power assist is on: the ball flies as if you swung \(String(format: "%.1f", value)) times as fast. You can change this in Settings."
+                 ? "Power assist is on: the ball flies as if you swung \(String(format: "%.1f", value)) times as fast. You can change this on the Train screen."
                  : "You swing at full rally speed, so the ball needs no extra power.")
                 .multilineTextAlignment(.center).foregroundStyle(Theme.secondaryText)
             Spacer()
