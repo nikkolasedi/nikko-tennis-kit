@@ -1,0 +1,45 @@
+import Foundation
+
+/// Converts iPhone attitude into the pose of the virtual racket.
+///
+/// device --(calibration)--> racket
+/// device --(attitude)--> reference --(heading)--> player --(axis change)--> scene
+///
+/// Player axes: x right, y forward, z up. Scene axes: x right, y up, z backwards.
+struct CoordinateMapper: Sendable {
+    let calibration: CalibrationProfile
+    let geometry: RacketGeometry
+    var headingYaw: Double
+
+    /// (x, y, z) player -> (x, z, -y) scene.
+    private static let playerToScene = Quaternion(axis: .unitX, angle: -.pi / 2)
+
+    init(calibration: CalibrationProfile, geometry: RacketGeometry, headingYaw: Double = 0) {
+        self.calibration = calibration
+        self.geometry = geometry
+        self.headingYaw = headingYaw
+    }
+
+    func pose(attitude: Quaternion) -> RacketPose {
+        let racketToReference = attitude * calibration.deviceToRacket.inverse
+        let heading = Quaternion(axis: .unitZ, angle: headingYaw)
+        let orientation = (Self.playerToScene * heading * racketToReference).normalized
+        let head = orientation.act(Vector3(0, geometry.handToHeadCenter, 0))
+        return RacketPose(orientation: orientation, headCenter: head)
+    }
+
+    /// Heading that makes the direction the racket faces now count as "forward".
+    ///
+    /// With the racket upright and the screen towards the player, forward is the back of
+    /// the phone. With the racket pointing ahead, forward is the tip. Whichever is
+    /// closer to horizontal is used.
+    static func headingYaw(attitude: Quaternion, calibration: CalibrationProfile) -> Double {
+        let racketToReference = attitude * calibration.deviceToRacket.inverse
+        let back = racketToReference.act(-Vector3.unitZ)
+        let tip = racketToReference.act(.unitY)
+        let backLength = (back.x * back.x + back.y * back.y).squareRoot()
+        let tipLength = (tip.x * tip.x + tip.y * tip.y).squareRoot()
+        let forward = tipLength > backLength ? tip : back
+        return .pi / 2 - atan2(forward.y, forward.x)
+    }
+}

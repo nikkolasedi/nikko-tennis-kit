@@ -1,0 +1,153 @@
+import Foundation
+
+/// What the screen needs to know about the live sensor stream.
+struct LiveSnapshot: Sendable {
+    /// Nil until the first sensor reading arrives. Never filled with made-up values.
+    var latest: MotionSample?
+    var pose: RacketPose?
+    /// Recent ESTIMATED head positions, oldest first.
+    var trail: [Vector3] = []
+    var phase: SwingPhase = .ready
+    var swings: [SwingEvent] = []
+    var statistics = RecordingStatistics()
+    var isRecording = false
+    var storageError: String?
+}
+
+/// Takes samples from the sensor thread and turns them into everything else.
+///
+/// Raw samples go to `sink` untouched; filtering and detection work on copies.
+/// Thread-safe: the sensor queue calls `ingest`, the main thread everything else.
+final class TrainingPipeline: @unchecked Sendable {
+    private let lock = NSLock()
+    private let calibration: CalibrationProfile
+    private let sink: SampleSink?
+    private let trailDuration: Double
+
+    private var mapper: CoordinateMapper
+    private var clock: SampleClock
+    private var clipping = ClippingDetector()
+    private var detector: SwingDetector
+    private var state = LiveSnapshot()
+    private var trail: [(time: TimeInterval, point: Vector3)] = []
+    private var headings: [HeadingReference] = []
+    private var needsHeading = true
+    private var speedIntegral = 0.0
+    private var previousSpeed = 0.0
+
+    init(calibration: CalibrationProfile, geometry: RacketGeometry,
+         detection: SwingDetectionConfiguration = .init(), sink: SampleSink? = nil,
+         trailDuration: Double = 0.6) {
+        self.calibration = calibration
+        self.sink = sink
+        self.trailDuration = trailDuration
+        mapper = CoordinateMapper(calibration: calibration, geometry: geometry)
+        clock = SampleClock(maximumGap: detection.maximumSampleGap)
+        detector = SwingDetector(configuration: detection)
+    }
+
+    /// Runs on the sensor queue.
+    func ingest(_ sample: MotionSample) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard sample.isValid else {
+            if state.isRecording { state.statistics.rejectedSampleCount += 1 }
+            return
+        }
+        if needsHeading {
+            mapper.headingYaw = CoordinateMapper.headingYaw(attitude: sample.attitude, calibration: calibration)
+            headings.append(HeadingReference(timestamp: sample.timestamp, yaw: mapper.headingYaw))
+            needsHeading = false
+            trail.removeAll() // Older points were drawn with the old heading.
+        }
+        let pose = mapper.pose(attitude: sample.attitude)
+        state.latest = sample
+        state.pose = pose
+        trail.append((sample.timestamp, pose.headCenter))
+        trail.removeAll { sample.timestamp - $0.time > trailDuration || $0.time > sample.timestamp }
+        if state.isRecording { record(sample) }
+    }
+
+    private func record(_ sample: MotionSample) {
+        let verdict = clock.process(sample.timestamp)
+        guard verdict != .rejected else {
+            state.statistics.rejectedSampleCount += 1
+            return
+        }
+        do { try sink?.append(sample) } catch {
+            state.storageError = state.storageError ?? error.localizedDescription
+        }
+        let clipped = clipping.process(sample)
+        state.swings += detector.process(sample, verdict: verdict, clipped: clipped)
+        state.phase = detector.livePhase
+
+        let speed = sample.angularSpeed
+        if case .step(let dt) = verdict { speedIntegral += (speed + previousSpeed) / 2 * dt }
+        previousSpeed = speed
+        state.statistics.sampleCount = clock.acceptedCount
+        state.statistics.activeDuration = clock.activeDuration
+        state.statistics.measuredRate = clock.measuredRate
+        state.statistics.gapCount = clock.gapCount
+        if clipped { state.statistics.clippedSampleCount += 1 }
+        state.statistics.averageAngularSpeed = clock.activeDuration > 0 ? speedIntegral / clock.activeDuration : 0
+        state.statistics.peakAngularSpeed = max(state.statistics.peakAngularSpeed, speed)
+    }
+
+    /// Starts or resumes recording. The racket's direction at that moment becomes "forward".
+    func startRecording() {
+        lock.lock()
+        defer { lock.unlock() }
+        clock.expectResume()
+        needsHeading = true
+        state.isRecording = true
+    }
+
+    /// Pauses recording and makes sure everything so far is on disk.
+    func stopRecording() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard state.isRecording else { return }
+        state.swings += detector.finish()
+        state.phase = .ready
+        state.isRecording = false
+        do { try sink?.flush() } catch {
+            state.storageError = state.storageError ?? error.localizedDescription
+        }
+    }
+
+    /// The racket's current direction becomes "forward".
+    func recenter() {
+        lock.lock()
+        defer { lock.unlock() }
+        needsHeading = true
+    }
+
+    func snapshot() -> LiveSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        var copy = state
+        copy.trail = trail.map(\.point)
+        return copy
+    }
+
+    var headingReferences: [HeadingReference] {
+        lock.lock()
+        defer { lock.unlock() }
+        return headings
+    }
+}
+
+extension SessionManifest {
+    /// Rebuilds swings and statistics from raw samples: after a crash, or to try other
+    /// detection settings on an old recording.
+    mutating func reanalyze(samples: [MotionSample]) {
+        let pipeline = TrainingPipeline(calibration: calibration, geometry: geometry, detection: detection)
+        pipeline.startRecording()
+        samples.forEach(pipeline.ingest)
+        pipeline.stopRecording()
+        let result = pipeline.snapshot()
+        swings = result.swings
+        statistics = result.statistics
+        if headings.isEmpty { headings = pipeline.headingReferences }
+    }
+}

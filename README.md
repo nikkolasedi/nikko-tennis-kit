@@ -1,0 +1,34 @@
+# Nikko Tennis KIT (NTK-002)
+
+A native iPhone app that turns the phone, mounted on a tennis grip, into a swing trainer.
+It records real motion sensor data, detects swings, and shows and replays them on a
+virtual 3D racket. It works offline and needs no other electronics.
+
+## Run it on your iPhone
+
+You need Xcode 16 or later and an iPhone with iOS 17 or later.
+
+1. Open `NikkoTennisKit.xcodeproj`.
+2. Select the **NikkoTennisKit** target, open **Signing & Capabilities** and choose your team.
+   If the bundle identifier is taken, change it to one of your own.
+3. Connect the iPhone, select it at the top of the window and press **Cmd+R**.
+4. The first time, iOS may ask you to turn on Developer Mode (Settings > Privacy & Security)
+   and to trust your certificate (Settings > General > VPN & Device Management).
+
+The simulator has no motion sensors. The app says so there and never invents values.
+
+## Test
+
+```sh
+swift test        # maths, calibration, detection, storage format, replay
+xcodebuild test -project NikkoTennisKit.xcodeproj -scheme NikkoTennisKit \
+  -destination 'platform=iOS Simulator,name=iPhone 16'   # the above plus the database
+```
+
+Use any simulator name listed by `xcrun simctl list devices available`.
+
+## More
+
+- [Architecture, decisions and limitations](docs/ARCHITECTURE.md)
+- [How every metric is calculated](docs/METRICS.md)
+- [Device test checklist](docs/DEVICE_TESTING.md)

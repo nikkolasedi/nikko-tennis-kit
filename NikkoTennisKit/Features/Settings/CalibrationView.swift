@@ -1,0 +1,94 @@
+import SwiftUI
+
+struct CalibrationView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var controller: CalibrationController
+
+    init(controller: CalibrationController) { _controller = State(initialValue: controller) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                switch controller.stage {
+                case .mount: mount
+                case .measuring(let step): measuring(step)
+                case .review(let profile): review(profile)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.background)
+            .navigationTitle("Calibration")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { controller.end(); dismiss() } }
+            }
+        }
+        .onDisappear { controller.end() }
+    }
+
+    private var mount: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if let failure = controller.failure { NoticeBanner(text: failure, color: Theme.error) }
+            if !controller.sensorsAvailable {
+                NoticeBanner(text: "Motion sensors aren't available on this device.", color: Theme.error)
+            }
+            Label("Insert the phone upright in the cradle", systemImage: "1.circle.fill")
+            Label("Lock the phone holder and check that nothing moves", systemImage: "2.circle.fill")
+            Label("Choose your playing hand", systemImage: "3.circle.fill")
+            Picker("Playing hand", selection: $controller.handedness) {
+                Text("Left").tag(Handedness.left)
+                Text("Right").tag(Handedness.right)
+            }
+            .pickerStyle(.segmented)
+            Label("Then point the tip at the sky, with the screen facing you, and hold still", systemImage: "4.circle.fill")
+            Spacer()
+            Button("Start calibration") { controller.begin() }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(!controller.sensorsAvailable)
+        }
+        .foregroundStyle(Theme.text)
+    }
+
+    private func measuring(_ step: CalibrationSession.Step) -> some View {
+        let upright: Bool
+        let progress: Double
+        switch step {
+        case .holdUpright(let value): (upright, progress) = (true, value)
+        case .tipForward(let value): (upright, progress) = (false, value)
+        case .finished, .failed: (upright, progress) = (false, 1)
+        }
+        return VStack(spacing: 24) {
+            Spacer()
+            Image(systemName: upright ? "arrow.up" : "arrow.up.forward")
+                .font(.system(size: 80, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+            Text(upright ? "Hold upright" : "Tip forward")
+                .font(.largeTitle.weight(.bold)).foregroundStyle(Theme.text)
+            Text(upright ? "Tip to the sky, screen facing you. Keep still."
+                 : "Tip the racket straight ahead, away from you, until it is level. Then keep still.")
+                .multilineTextAlignment(.center).foregroundStyle(Theme.secondaryText)
+            ProgressView(value: progress).tint(Theme.accent)
+            Text("Two short pulses tell you when a step is done.")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+            Spacer()
+        }
+    }
+
+    private func review(_ profile: CalibrationProfile) -> some View {
+        VStack(spacing: 16) {
+            RacketSceneView(geometry: controller.geometry, showsAxes: true) { _ in controller.sceneFrame() }
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .overlay(alignment: .topTrailing) { OriginBadge(origin: .estimated).padding(10) }
+            Text("Move the racket. Does the picture follow it?")
+                .font(.headline).foregroundStyle(Theme.text)
+            Text("The phone sits \(Format.angle(profile.mountingOffset)) out of line with the grip. A few degrees can simply come from holding by eye.")
+                .font(.footnote).foregroundStyle(Theme.secondaryText).multilineTextAlignment(.center)
+            Button("Set current direction as forward") { controller.recenter() }.font(.footnote)
+            HStack(spacing: 12) {
+                Button("Repeat") { controller.begin() }.buttonStyle(SecondaryButtonStyle())
+                Button("Save") { controller.accept(); dismiss() }.buttonStyle(PrimaryButtonStyle())
+            }
+        }
+    }
+}

@@ -1,0 +1,33 @@
+# Device test checklist
+
+Note the iPhone model and iOS version. Start with slow swings. Use a wrist strap, check the
+phone lock before every set, and keep people out of the swing area.
+
+## First run
+- [ ] App launches; Home shows "Motion sensors: Available"
+- [ ] Train: the racket follows the phone. Tip up is up, tilting forward moves it away from you, tilting right moves it right
+- [ ] Values change when the phone moves and settle near 0 °/s and 0 g at rest
+
+## Calibration
+- [ ] Completes in the cradle, with two pulses after each step
+- [ ] Repeated three times, the reported offset stays within a few degrees
+- [ ] Holding the phone flat, or twisting instead of tipping, gives a clear error
+- [ ] Phone deliberately mounted slightly crooked: the racket still looks right
+
+## Recording
+- [ ] 10 slow and 10 normal swings, 2 to 3 s apart: note counted versus real
+- [ ] Walking around and handling the racket for a minute: note false swings
+- [ ] Pause and resume; stop; the session appears in History
+- [ ] Replay matches what you did; swing markers sit on the swings
+- [ ] Export as JSON and share the file
+
+## Interruptions
+- [ ] Control Center opened while recording: recording continues
+- [ ] Go to the Home Screen while recording: it is paused and saved on return
+- [ ] Phone call while recording
+- [ ] Force-quit while recording: the session returns as "Recovered"
+
+## Endurance
+- [ ] 30-minute session: battery used, warmth, sampling rate and gaps in the session details
+- [ ] 3D view stays smooth
+- [ ] Repeat on another iPhone model if possible
