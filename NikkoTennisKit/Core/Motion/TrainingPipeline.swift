@@ -5,6 +5,7 @@ struct LiveSnapshot: Sendable {
     /// Nil until the first sensor reading arrives. Never filled with made-up values.
     var latest: MotionSample?
     var pose: RacketPose?
+    var moment: RacketMoment?
     /// Recent ESTIMATED head positions relative to the hand's home, oldest first.
     var trail: [Vector3] = []
     var phase: SwingPhase = .ready
@@ -16,6 +17,16 @@ struct LiveSnapshot: Sendable {
     var shots: [Shot] = []
     var lastBallMissed = false
     var ball: BallAnimation?
+    var toss: BallToss?
+    var lesson: LessonStatus?
+    /// Where an incoming rally ball will be hit, court axes.
+    var contactPoint: Vector3?
+    /// Waiting for the player to point the racket at the net.
+    var isAiming = false
+    /// The camera confirms where the player is.
+    var hasCamera = false
+    /// Several balls in a row went sideways or back: the net is probably elsewhere.
+    var directionLooksWrong = false
     /// When the last beep of the current round is due, sensor time.
     var beat: Double?
     /// Swings measured for power assist.
@@ -46,6 +57,11 @@ final class TrainingPipeline: @unchecked Sendable {
     private var trail: [(time: TimeInterval, point: Vector3)] = []
     private var headings: [HeadingReference] = []
     private var needsHeading = true
+    private var lesson: LessonRunner?
+    private var aimedSince: TimeInterval?
+    private var fusion = CameraFusion()
+    private var cameraTrack: [CameraSample] = []
+    private let onAimed: (@Sendable () -> Void)?
     private var speedIntegral = 0.0
     private var previousSpeed = 0.0
 
@@ -53,8 +69,9 @@ final class TrainingPipeline: @unchecked Sendable {
          detection: SwingDetectionConfiguration = .init(), sink: SampleSink? = nil,
          hitMode: HitMode = .off, assist: BallAssist = .real, interval: Double = ShotConfiguration().interval,
          trailDuration: Double = 0.6,
-         onCue: (@Sendable (ShotCue) -> Void)? = nil) {
+         onAimed: (@Sendable () -> Void)? = nil, onCue: (@Sendable (ShotCue) -> Void)? = nil) {
         self.onCue = onCue
+        self.onAimed = onAimed
         home = Court.handHome(calibration.handedness)
         engine = ShotEngine(mode: hitMode, handedness: calibration.handedness, assist: assist)
         engine.configuration.interval = interval
@@ -69,18 +86,37 @@ final class TrainingPipeline: @unchecked Sendable {
     /// Runs on the sensor queue.
     func ingest(_ sample: MotionSample) {
         // Cues are sent after the lock is released, so a handler may call back in.
-        process(sample).forEach { onCue?($0) }
+        let (cues, aimed) = process(sample)
+        if aimed { onAimed?() }
+        cues.forEach { onCue?($0) }
     }
 
-    private func process(_ sample: MotionSample) -> [ShotCue] {
+    /// Runs on the camera queue.
+    func ingest(_ picture: CameraSample) {
+        lock.lock()
+        defer { lock.unlock() }
+        if state.isRecording, picture.timestamp - (cameraTrack.last?.timestamp ?? 0) > 0.045 { cameraTrack.append(picture) }
+        if let fix = fusion.process(picture) { tracker.correct(fix) }
+    }
+
+    /// About 20 pictures a second, for replay.
+    var recordedCamera: [CameraSample] {
+        lock.lock()
+        defer { lock.unlock() }
+        return cameraTrack
+    }
+
+    private func process(_ sample: MotionSample) -> (cues: [ShotCue], aimed: Bool) {
         lock.lock()
         defer { lock.unlock() }
         guard sample.isValid else {
             if state.isRecording { state.statistics.rejectedSampleCount += 1 }
-            return []
+            return ([], false)
         }
-        if needsHeading {
-            mapper.headingYaw = CoordinateMapper.headingYaw(attitude: sample.attitude, calibration: calibration)
+        let aim = aimedYaw(sample)
+        if needsHeading || aim != nil {
+            mapper.headingYaw = aim ?? CoordinateMapper.headingYaw(attitude: sample.attitude, calibration: calibration)
+            fusion.headingChanged()
             headings.append(HeadingReference(timestamp: sample.timestamp, yaw: mapper.headingYaw))
             needsHeading = false
             tracker = TranslationTracker()
@@ -97,16 +133,38 @@ final class TrainingPipeline: @unchecked Sendable {
                             acceleration: mapper.sceneAcceleration(sample), lever: lever,
                             previousLever: previous?.lever ?? lever)
             previous = (sample.timestamp, lever)
+            fusion.add(time: sample.timestamp, deviceToScene: (mapper.referenceToScene * sample.attitude).normalized, lever: lever)
         }
         state.handDisplacement = tracker.displacement
+        state.hasCamera = tracker.hasCamera
         trail.append((sample.timestamp, pose.headCenter + tracker.displacement))
         trail.removeAll { sample.timestamp - $0.time > trailDuration || $0.time > sample.timestamp }
         let moment = mapper.moment(sample, tracker: tracker, home: home)
+        state.moment = moment
         guard state.isRecording else {
-            state.powerCalibration.process(moment, isStill: tracker.isStill)
-            return []
+            state.powerCalibration.process(moment, isStill: tracker.isStill || tracker.isPaused)
+            return ([], false)
         }
-        return record(sample, moment: moment)
+        return (record(sample, moment: moment), aim != nil)
+    }
+
+    /// The direction of the net, once the racket has pointed there steadily. Recording
+    /// starts at that moment.
+    private func aimedYaw(_ sample: MotionSample) -> Double? {
+        guard state.isAiming else { return nil }
+        guard sample.angularSpeed < 0.5, let yaw = CoordinateMapper.aimYaw(attitude: sample.attitude, calibration: calibration) else {
+            aimedSince = nil
+            return nil
+        }
+        let since = aimedSince ?? sample.timestamp
+        aimedSince = since
+        guard sample.timestamp - since >= 0.5 else { return nil }
+        aimedSince = nil
+        state.isAiming = false
+        needsHeading = false
+        clock.expectResume()
+        state.isRecording = true
+        return yaw
     }
 
     private func record(_ sample: MotionSample, moment: RacketMoment) -> [ShotCue] {
@@ -133,9 +191,32 @@ final class TrainingPipeline: @unchecked Sendable {
         state.statistics.averageAngularSpeed = clock.activeDuration > 0 ? speedIntegral / clock.activeDuration : 0
         state.statistics.peakAngularSpeed = max(state.statistics.peakAngularSpeed, speed)
 
+        engine.displacement = tracker.hasCamera ? tracker.displacement : .zero
         let cues = engine.process(moment, clipped: clipped)
         updateShots()
-        return cues
+        return cues + teach(sample, cues: cues)
+    }
+
+    private func teach(_ sample: MotionSample, cues: [ShotCue]) -> [ShotCue] {
+        guard lesson != nil, let pose = state.pose, let moment = state.moment else { return [] }
+        var events: [LessonEvent] = []
+        let swing = SwingPose(orientation: pose.orientation, hand: tracker.displacement, handedness: calibration.handedness)
+        if let event = lesson?.process(swing, headVelocity: moment.headVelocity, time: sample.timestamp, angularSpeed: sample.angularSpeed) {
+            events.append(event)
+        }
+        for case .hit(let shot) in cues {
+            if let event = lesson?.judge(shot) { events.append(event) }
+        }
+        state.lesson = lesson?.status
+        return events.map { .lesson($0) }
+    }
+
+    /// Nil ends the lesson.
+    func teach(_ new: Lesson?, level: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        lesson = new.map { LessonRunner(lesson: $0, level: level, handedness: calibration.handedness) }
+        state.lesson = lesson?.status
     }
 
     private func updateShots() {
@@ -143,14 +224,41 @@ final class TrainingPipeline: @unchecked Sendable {
         state.lastBallMissed = engine.lastMissed
         state.ball = engine.ball
         state.beat = engine.beat
+        state.contactPoint = engine.contactPoint
+        state.toss = engine.toss(displacement: tracker.hasCamera ? tracker.displacement : .zero)
+        let recent = state.shots.suffix(3)
+        state.directionLooksWrong = recent.count == 3 && recent.allSatisfy(\.wentAstray)
     }
 
     /// Takes effect with the next hit.
-    func update(assist: BallAssist, interval: Double) {
+    /// Rally only. Times are this phone's sensor time.
+    func playRally(reach: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        engine.isRally = true
+        engine.reach = reach
+    }
+
+    func expectBall(at time: Double, contact: Vector3?) {
+        lock.lock()
+        defer { lock.unlock() }
+        engine.schedule(beat: time, contact: contact)
+        updateShots()
+    }
+
+    func cancelBall() {
+        lock.lock()
+        defer { lock.unlock() }
+        engine.reset()
+        updateShots()
+    }
+
+    func update(assist: BallAssist, interval: Double, timing: TimingHelp) {
         lock.lock()
         defer { lock.unlock() }
         engine.assist = assist
         engine.configuration.interval = interval
+        engine.configuration.timing = timing
     }
 
     func restartPowerCalibration() {
@@ -166,6 +274,14 @@ final class TrainingPipeline: @unchecked Sendable {
         if state.isRecording { engine.pressed() }
     }
 
+    /// Starts or resumes recording as soon as the player has pointed the racket at the net.
+    func startWhenAimed() {
+        lock.lock()
+        defer { lock.unlock() }
+        state.isAiming = true
+        aimedSince = nil
+    }
+
     /// Starts or resumes recording. The racket's direction at that moment becomes "forward".
     func startRecording() {
         lock.lock()
@@ -179,6 +295,7 @@ final class TrainingPipeline: @unchecked Sendable {
     func stopRecording() {
         lock.lock()
         defer { lock.unlock() }
+        state.isAiming = false
         guard state.isRecording else { return }
         state.swings += detector.finish()
         state.phase = .ready

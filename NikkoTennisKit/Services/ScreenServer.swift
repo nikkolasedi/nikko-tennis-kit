@@ -37,6 +37,14 @@ final class ScreenServer {
     @ObservationIgnored private var failedCodes = 0
     @ObservationIgnored private var setup: ScreenSetup?
     @ObservationIgnored private var shot: ScreenShot?
+    @ObservationIgnored private var demo: DemoMovie?
+    @ObservationIgnored private var demoKey = ""
+
+    /// The second racket of a two-player rally.
+    private(set) var hasPlayer = false
+    /// Nil refuses second rackets.
+    @ObservationIgnored var onPlayerMessage: ((Data) -> Void)?
+    @ObservationIgnored private var player: ScreenConnection?
 
     private static func newCode() -> String { String(format: "%06d", Int.random(in: 0...999_999)) }
 
@@ -77,6 +85,10 @@ final class ScreenServer {
         pageConnections.removeAll()
         viewerCount = 0
         shot = nil
+        demo = nil
+        demoKey = ""
+        player = nil
+        hasPlayer = false
         state = .off
     }
 
@@ -148,12 +160,16 @@ final class ScreenServer {
         let viewer = ScreenConnection(connection, isWebSocket: isWebSocket)
         viewers[ObjectIdentifier(viewer)] = viewer
         viewer.onMessage = { [weak self, weak viewer] data in
-            guard let self, let viewer, !viewer.isAccepted else { return }
-            self.checkCode(data, from: viewer)
+            guard let self, let viewer else { return }
+            if viewer === self.player { self.onPlayerMessage?(data) } else if !viewer.isAccepted { self.checkCode(data, from: viewer) }
         }
         viewer.onClose = { [weak self, weak viewer] in
             guard let self, let viewer else { return }
             self.viewers[ObjectIdentifier(viewer)] = nil
+            if viewer === self.player {
+                self.player = nil
+                self.hasPlayer = false
+            }
             self.countViewers()
         }
         viewer.start()
@@ -170,10 +186,26 @@ final class ScreenServer {
             viewer.closeAfterSending()
             return
         }
+        if hello.isPlayer == true {
+            guard onPlayerMessage != nil else {
+                viewer.close()
+                return
+            }
+            player?.close()
+            player = viewer
+            hasPlayer = true
+            return
+        }
         viewer.isAccepted = true
         if let setup, let data = try? ScreenMessage(setup: setup).data() { viewer.send(data) }
         if let shot, let data = try? ScreenMessage(shot: shot).data() { viewer.send(data) }
+        if let demo, let data = try? ScreenMessage(demo: demo).data() { viewer.send(data) }
         countViewers()
+    }
+
+    func sendToPlayer(_ message: RallyMessage, canSkip: Bool = false) {
+        guard let player, let data = try? message.data() else { return }
+        player.send(data, canSkip: canSkip)
     }
 
     private func countViewers() { viewerCount = viewers.values.filter(\.isAccepted).count }
@@ -184,9 +216,22 @@ final class ScreenServer {
         broadcast(ScreenMessage(setup: new))
     }
 
+    func publish(demo clip: DemoClip, handedness: Handedness, stance: Stance, offset: Vector3) {
+        let key = "\(clip) \(handedness) \(stance) \(offset)"
+        guard key != demoKey else { return }
+        demoKey = key
+        let movie = DemoMovie(clip: clip, handedness: handedness, stance: stance, offset: offset)
+        demo = movie
+        broadcast(ScreenMessage(demo: movie))
+    }
+
     func publish(shot new: Shot) {
         guard new.id != shot?.id else { return }
-        let message = ScreenShot(new)
+        publish(shot: ScreenShot(new))
+    }
+
+    func publish(shot message: ScreenShot) {
+        guard message.id != shot?.id else { return }
         shot = message
         broadcast(ScreenMessage(shot: message))
     }

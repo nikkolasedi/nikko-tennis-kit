@@ -13,6 +13,11 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     brand
                     Button("Start Training") { model.selectedTab = .training }.buttonStyle(PrimaryButtonStyle())
+                    HStack(spacing: 12) {
+                        Button("Lessons") { model.showsLessons = true }.buttonStyle(SecondaryButtonStyle())
+                        Button("Two players") { model.startRally() }.buttonStyle(SecondaryButtonStyle())
+                            .disabled(model.training.isSessionActive)
+                    }
                     HStack(spacing: 8) {
                         MetricTile(title: "Sessions", value: "\(finished.count)")
                         MetricTile(title: "Swings", value: "\(finished.reduce(0) { $0 + $1.swingCount })")

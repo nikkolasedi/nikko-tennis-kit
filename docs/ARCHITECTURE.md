@@ -48,14 +48,24 @@ when recording starts or resumes. All rotations are quaternions.
 - **Core Motion's acceleration is the opposite of the real one.** Pushed right, the phone
   reads negative x. Raw samples keep the reported sign; `physicalAcceleration` turns it
   round. A real recording in `Tests/CoreTests/Fixtures` guards this.
-- **No incoming ball.** The ball hangs in the middle of the face, at rest, at the hit.
-  Meeting a flying ball needs a position accuracy a phone doesn't have.
+- **The ball is tossed up** and is at its highest point, so at rest, on the last beep. It is
+  drawn onto the racket in the last 0.15 s and always hit in the middle.
 - **Power assist changes only the ball**, never racket data. It multiplies racket speed and
   pulls the launch angle towards one that lands deep. Left and right are untouched.
 - **The racket phone serves the web page itself**, so no server or internet is needed. The
   whole flight is sent once at the hit, so it never stutters. A six-digit code keeps
   strangers in the same network out; the connection itself is not encrypted.
 - **The rhythm never waits for a pose.** It only waits for a high ball to land.
+- **The net is where the racket points** when a session starts. The earlier guess from any
+  pose was more than 90° wrong in one real session.
+- **Short pauses count.** Two real sessions had no still moment in over two minutes. A pause
+  of 0.12 s now removes a speed estimate that can't be true (more than 0.35 m/s).
+- **Camera and motion sensors work together.** Motion sensors carry the fast swing, the
+  camera corrects position and speed whenever it can see. Both measure "up"; if they
+  disagree by more than 12°, the camera is ignored.
+- **Lesson limits come from one player's real forehands**, not from a coach.
+- **In a rally the host's phone decides.** Each phone finds its own hits; the guest's times
+  are converted with a clock offset taken from the fastest message.
 - **The hit is the moment of highest head speed towards the net**, or simply of highest
   speed when a swing goes up, down or sideways. Only the time near the beat or the press counts.
   Taking the exact press would be too random: a fast racket turns about 45°
@@ -80,6 +90,11 @@ when recording starts or resumes. All rotations are quaternions.
   detection of clipping is itself a rule of thumb.
 - "Estimated contact zone" is 0.03 s either side of peak angular speed. There is no ball,
   so contact can't be known.
+- The camera tracking, the two-player connection and the animations have only been tested
+  with simulated data, not on devices.
+- With "Steps" on, expect more heat and battery use. Dark or bare rooms may not work.
+- The phone can't see feet, body or eyes. Stance is shown, not checked.
+- Rally balls are always helped: speed and direction are kept playable.
 - Hand movement is off by roughly 10 to 50 cm per swing, more without a pause of about a
   quarter of a second between swings. Walking isn't tracked. This is an expectation, not yet measured.
 - The ball assumes a centre hit, a hard court and an average racket. 1° of face angle moves

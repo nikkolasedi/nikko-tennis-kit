@@ -20,11 +20,13 @@ final class TrainingController {
     enum State: Equatable {
         case idle
         case countdown(Int)
+        /// Waiting for the racket to point at the net.
+        case aiming
         case recording
         case paused
     }
 
-    static let countdownSeconds = 5
+    static let countdownSeconds = 3
 
     private(set) var state: State = .idle
     /// Refreshed about 15 times a second. The 3D view reads the pipeline directly.
@@ -37,7 +39,11 @@ final class TrainingController {
     var sensorsAvailable: Bool { motion.isAvailable }
     var hapticsActive: Bool { haptics.isSupported && preferences.value.hapticsEnabled }
     var isSessionActive: Bool { state != .idle }
-    var hitMode: HitMode { session?.manifest.hitMode ?? preferences.value.hitMode }
+    /// Nil is free play.
+    private(set) var activeLesson: Lesson?
+    var hitMode: HitMode {
+        session?.manifest.hitMode ?? activeLesson.map { $0.usesBall ? .automatic : .off } ?? preferences.value.hitMode
+    }
 
     /// The latest hit, once its ball has come down or hit the net.
     var decidedShot: Shot? {
@@ -65,9 +71,11 @@ final class TrainingController {
     var hint: String {
         switch state {
         case .idle: return "Tap Start on the racket iPhone"
-        case .countdown: return "Hold the racket upright, facing the net"
+        case .countdown: return "Get ready"
+        case .aiming: return "Point the racket at the net and hold still"
         case .paused: return "Paused"
         case .recording:
+            if let lesson = snapshot.lesson { return lesson.feedback ?? lesson.instruction }
             switch hitMode {
             case .off: return "Swing freely"
             case .volumeButton: return "Swing and press at the hit"
@@ -84,6 +92,7 @@ final class TrainingController {
     @ObservationIgnored private let store: SessionStore
     @ObservationIgnored private let sound: SoundService
     @ObservationIgnored private let screens: ScreenServer
+    @ObservationIgnored private let camera: CameraService
     @ObservationIgnored private var screenTask: Task<Void, Never>?
     @ObservationIgnored private var resumeScreens = false
     @ObservationIgnored let volumeButtons = VolumeButtonService()
@@ -97,13 +106,14 @@ final class TrainingController {
     @ObservationIgnored private var lastSample: (timestamp: TimeInterval, seen: Date)?
 
     init(motion: MotionService, preferences: PreferencesStore, haptics: HapticService, store: SessionStore,
-         sound: SoundService, screens: ScreenServer) {
+         sound: SoundService, screens: ScreenServer, camera: CameraService) {
         self.motion = motion
         self.preferences = preferences
         self.haptics = haptics
         self.store = store
         self.sound = sound
         self.screens = screens
+        self.camera = camera
     }
 
     // MARK: Screen lifecycle
@@ -146,6 +156,18 @@ final class TrainingController {
 
     // MARK: Controls
 
+    func choose(_ lesson: Lesson?) {
+        guard state == .idle else { return }
+        activeLesson = lesson
+    }
+
+    /// Another level of the running lesson, or of the next one.
+    func start(level: Int) {
+        guard let activeLesson else { return }
+        if isSessionActive { relay.target?.teach(activeLesson, level: level) }
+        else { preferences.value.lessonProgress[activeLesson.rawValue] = level }
+    }
+
     func start() {
         guard state == .idle, sensorsAvailable else { return }
         notice = nil
@@ -159,10 +181,19 @@ final class TrainingController {
         countDown { [weak self] in
             guard let self else { return }
             startFeedback()
-            relay.target?.startRecording()
-            state = .recording
-            haptics.play(.trainingStarted)
+            aim()
         }
+    }
+
+    private func aim() {
+        state = .aiming
+        relay.target?.startWhenAimed()
+    }
+
+    private func aimed() {
+        guard state == .aiming else { return }
+        state = .recording
+        haptics.play(.correctPhase)
     }
 
     func pause() {
@@ -175,6 +206,10 @@ final class TrainingController {
         }
         relay.target?.stopRecording()
         stopFeedback()
+        guard relay.target?.snapshot().statistics.sampleCount ?? 0 > 0 else {
+            stop() // Cancelled while aiming for the first time: nothing to keep.
+            return
+        }
         state = .paused
         refresh()
         save(status: .recording)
@@ -191,9 +226,8 @@ final class TrainingController {
         stopFeedback()
         refresh()
         if snapshot.statistics.sampleCount == 0 {
-            notice = "No sensor data arrived, so there was nothing to save."
+            // Usually cancelled before the racket was pointed at the net.
             do { try store.delete(session.record) } catch { notice = error.localizedDescription }
-            haptics.play(.warning)
         } else if save(status: .completed) {
             lastSavedID = session.manifest.id
             haptics.play(.trainingCompleted)
@@ -210,8 +244,19 @@ final class TrainingController {
         guard sensorError == nil, let live = relay.target?.snapshot(), let now = live.latest?.timestamp else {
             return CourtFrame()
         }
-        return CourtFrame(pose: live.pose, displacement: live.handDisplacement, trail: live.trail,
-                          handedness: preferences.value.handedness, ball: live.ball, time: now)
+        let hand = preferences.value.handedness
+        var frame = CourtFrame(pose: live.pose, displacement: live.handDisplacement, trail: live.trail,
+                               handedness: hand, ball: live.ball, time: now)
+        if frame.ball == nil, let toss = live.toss {
+            let head = live.pose.map { Court.handHome(hand) + live.handDisplacement + $0.headCenter }
+            frame.ball = toss.position(at: now, racketHead: head)
+        }
+        if let lesson = live.lesson, !lesson.isFinished {
+            frame.target = lesson.target
+            frame.demo = lesson.clip.frame(at: now, handedness: hand, stance: preferences.value.stance)
+                .moved(by: lesson.lesson.demoOffset(hand))
+        }
+        return frame
     }
 
     // MARK: Hits
@@ -251,6 +296,27 @@ final class TrainingController {
             sound.playHit()
         case .missed:
             break
+        case .lesson(let event):
+            handle(event)
+        }
+    }
+
+    private func handle(_ event: LessonEvent) {
+        guard let lesson = activeLesson else { return }
+        func passed(_ level: Int) {
+            let before = preferences.value.lessonProgress[lesson.rawValue] ?? 0
+            preferences.value.lessonProgress[lesson.rawValue] = max(before, level + 1)
+        }
+        switch event {
+        case .good: haptics.play(.correctPhase)
+        // The ball lessons show misses well enough.
+        case .tryAgain: if !lesson.usesBall { haptics.play(.warning) }
+        case .levelDone(let level):
+            passed(level)
+            haptics.play(.trainingCompleted)
+        case .lessonDone:
+            passed(lesson.levels.count - 1)
+            haptics.play(.trainingCompleted)
         }
     }
 
@@ -287,23 +353,24 @@ final class TrainingController {
             appVersion: info?["CFBundleShortVersionString"] as? String ?? "unknown",
             requestedRate: settings.samplingRate, calibration: settings.activeCalibration,
             geometry: settings.geometry, detection: settings.detection)
-        manifest.hitMode = settings.hitMode
+        manifest.hitMode = hitMode
         do {
             let (record, writer) = try store.create(manifest)
             let pipeline = TrainingPipeline(calibration: manifest.calibration, geometry: manifest.geometry,
                                             detection: manifest.detection, sink: writer,
-                                            hitMode: settings.hitMode, assist: settings.assist,
-                                            interval: settings.rhythmInterval) { [weak self] cue in
-                Task { @MainActor [weak self] in self?.handle(cue) }
+                                            hitMode: hitMode, assist: assist, interval: settings.rhythmInterval,
+                                            onAimed: { [weak self] in Task { @MainActor [weak self] in self?.aimed() } },
+                                            onCue: { [weak self] cue in Task { @MainActor [weak self] in self?.handle(cue) } })
+            if let activeLesson {
+                let level = settings.lessonProgress[activeLesson.rawValue] ?? 0
+                pipeline.teach(activeLesson, level: level < activeLesson.levels.count ? level : 0)
             }
             session = (record, manifest)
             announcedSwings = 0
             savedShots = 0
             startFeedback()
-            pipeline.startRecording()
             relay.target = pipeline
-            state = .recording
-            haptics.play(.trainingStarted)
+            aim()
         } catch {
             state = .idle
             UIApplication.shared.isIdleTimerDisabled = screens.isOn
@@ -321,6 +388,8 @@ final class TrainingController {
         manifest.statistics = result.statistics
         manifest.headings = pipeline.headingReferences
         manifest.shots = result.shots
+        let positions = pipeline.recordedCamera
+        if !positions.isEmpty { manifest.camera = positions }
         session?.manifest = manifest
         do {
             try store.update(current.record, manifest: manifest, status: status)
@@ -354,6 +423,11 @@ final class TrainingController {
                      onError: { [weak self] message in
                          Task { @MainActor [weak self] in self?.sensorError = message }
                      })
+        if preferences.value.usesCamera, CameraService.isSupported {
+            camera.start(onSample: { relay.target?.ingest($0) }, onProblem: { [weak self] message in
+                Task { @MainActor [weak self] in self?.notice = message }
+            })
+        }
         startStreaming()
         let started = Date()
         refreshTask?.cancel()
@@ -366,8 +440,16 @@ final class TrainingController {
         }
     }
 
+    /// The camera switch was used.
+    func cameraChanged() {
+        guard state == .idle, isVisible else { return }
+        camera.stop()
+        startPreview()
+    }
+
     private func stopSensors() {
         motion.stop()
+        camera.stop()
         screenTask?.cancel()
         screenTask = nil
         refreshTask?.cancel()
@@ -402,20 +484,30 @@ final class TrainingController {
         if case .countdown(let seconds) = state { countdown = seconds }
         screens.publish(state: ScreenState(
             time: latest.timestamp,
-            orientation: q.map { q in [q.x, q.y, q.z, q.w].map { ($0 * 10_000).rounded() / 10_000 } },
+            orientation: q?.rounded,
             hand: (Court.handHome(settings.handedness) + live.handDisplacement).rounded,
             hint: hint, countdown: countdown, isRecording: state == .recording, beats: isCounting ? beatTimes : nil,
             missed: live.lastBallMissed, ballsIn: live.shots.filter { $0.outcome == .good }.count,
-            balls: live.shots.count, shotID: live.ball == nil ? nil : live.shots.last?.id))
+            balls: live.shots.count, shotID: live.ball == nil ? nil : live.shots.last?.id,
+            toss: live.ball == nil ? live.toss : nil, lesson: live.lesson, showsDemo: live.lesson.map { !$0.isFinished }))
+        if let lesson = live.lesson {
+            screens.publish(demo: lesson.clip, handedness: settings.handedness, stance: settings.stance,
+                            offset: lesson.lesson.demoOffset(settings.handedness))
+        }
+    }
+
+    private var assist: BallAssist {
+        guard let activeLesson else { return preferences.value.assist }
+        return preferences.value.assist(aim: activeLesson.aim)
     }
 
     private func refresh() {
         guard let pipeline = relay.target else { return }
         // The sliders work during a session too.
-        pipeline.update(assist: preferences.value.assist, interval: preferences.value.rhythmInterval)
+        pipeline.update(assist: assist, interval: preferences.value.rhythmInterval, timing: preferences.value.timing)
         snapshot = pipeline.snapshot()
         let complete = snapshot.swings.filter(\.isComplete).count
-        if state == .recording, hitMode == .off, complete > announcedSwings { haptics.play(.swingCompleted) }
+        if state == .recording, hitMode == .off, activeLesson == nil, complete > announcedSwings { haptics.play(.swingCompleted) }
         announcedSwings = complete
         // Shots can't be rebuilt from the samples, so keep them safe right away.
         if state == .recording, snapshot.shots.count > savedShots {

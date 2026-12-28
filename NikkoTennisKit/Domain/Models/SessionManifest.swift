@@ -35,6 +35,8 @@ struct SessionManifest: Codable, Equatable, Sendable {
     /// Since format 2; nil in older sessions.
     var hitMode: HitMode?
     var shots: [Shot]?
+    /// Camera positions, if the camera was on. Never any pictures.
+    var camera: [CameraSample]?
 
     var completeSwings: [SwingEvent] { swings.filter(\.isComplete) }
 

@@ -12,6 +12,8 @@ final class AppModel {
     let store: SessionStore
     let training: TrainingController
     let screens = ScreenServer()
+    @ObservationIgnored let camera = CameraService()
+    @ObservationIgnored let sound: SoundService
     @ObservationIgnored let motion: MotionService
     @ObservationIgnored let haptics: HapticService
 
@@ -21,6 +23,8 @@ final class AppModel {
     var isCalibrating = false
     /// This iPhone shows the court for another one.
     var isScreen = false
+    var isRally = false
+    var showsLessons = false
     var launchWarning: String?
     @ObservationIgnored private var hasRecovered = false
 
@@ -31,8 +35,10 @@ final class AppModel {
         self.store = store
         self.motion = motion
         self.haptics = haptics
+        let sound = SoundService(preferences: preferences)
+        self.sound = sound
         training = TrainingController(motion: motion, preferences: preferences, haptics: haptics, store: store,
-                                      sound: SoundService(preferences: preferences), screens: screens)
+                                      sound: sound, screens: screens, camera: camera)
     }
 
     func recover() async {
@@ -60,6 +66,18 @@ final class AppModel {
         training.disappear()
         screens.stop()
         isScreen = true
+    }
+
+    func startRally() {
+        guard !training.isSessionActive else { return }
+        training.disappear()
+        isRally = true
+    }
+
+    func open(_ lesson: Lesson?) {
+        training.choose(lesson)
+        showsLessons = false
+        selectedTab = .training
     }
 
     /// Calibration or the court screen was closed: the sensors belong to training again.

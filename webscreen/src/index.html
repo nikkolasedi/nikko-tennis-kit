@@ -30,6 +30,17 @@
   .beats i:last-child { border-color: var(--gold); transform: scale(1.35); }
   .beats i.on { background: var(--text); border-color: var(--text); }
   .beats i:last-child.on { background: var(--gold); border-color: var(--gold); }
+  .panel { align-self: flex-start; margin-top: 12px; width: min(100%, 380px); padding: 14px 18px; border-radius: 16px; background: rgba(21, 25, 35, .86); font-weight: 500; font-size: clamp(14px, 2.2vmin, 20px); }
+  @media (orientation: landscape) { .panel { align-self: flex-end; } }
+  .panel h2 { font-size: 1.25em; display: flex; justify-content: space-between; gap: 16px; }
+  .panel h2 span { color: var(--gold); font-variant-numeric: tabular-nums; }
+  .panel p { color: var(--dim); margin: 6px 0; }
+  .panel progress { width: 100%; height: 8px; accent-color: var(--gold); }
+  .panel ul { list-style: none; padding: 0; }
+  .panel li::before { content: "○ "; color: var(--dim); }
+  .panel li.ok::before { content: "● "; color: var(--good); }
+  #divider { position: fixed; background: #0B0D12; }
+  .sides { display: flex; justify-content: center; gap: 1em; font-size: clamp(36px, 9vmin, 100px); font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
   .views { pointer-events: auto; display: flex; gap: 6px; }
   .bottom { display: flex; flex-direction: column; align-items: center; gap: 14px; }
   button { font: inherit; font-size: 14px; color: var(--text); background: #202633; border: 0; border-radius: 999px; padding: 10px 16px; min-height: 44px; cursor: pointer; }
@@ -44,12 +55,20 @@
 </style>
 </head>
 <body data-port="__WS_PORT__">
+<div id="divider" hidden></div>
 <div class="hud">
   <div class="row">
     <div class="brand">NIKKO<small>Tennis KIT · racket estimated, ball simulated</small></div>
     <div class="score"><span id="score">0/0</span><small>balls in</small></div>
   </div>
+  <div id="lesson" class="panel" hidden>
+    <h2><b id="lessonTitle"></b><span id="lessonCount"></span></h2>
+    <progress id="lessonProgress"></progress>
+    <p id="lessonText"></p>
+    <ul id="lessonChecks"></ul>
+  </div>
   <div class="center top" aria-live="polite">
+    <div id="rally" hidden><div class="sides"><span id="points1"></span><span>:</span><span id="points2"></span></div>Player 1 · Player 2</div>
     <div id="count" hidden></div>
     <div id="result" hidden></div>
     <div id="details" hidden></div>

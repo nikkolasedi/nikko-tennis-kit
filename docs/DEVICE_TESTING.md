@@ -27,6 +27,18 @@ phone lock before every set, and keep people out of the swing area.
 - [ ] Face open: ball goes higher. Face closed: lower or net. Face turned: ball goes that way
 - [ ] Replay: ball meets the racket and lands where it did live
 
+## New in 0.5
+- [ ] Start: aiming at the net gives two pulses; the racket on screen points at the net
+- [ ] Flat push without turning: ball flies straight ahead with little spin
+- [ ] Timing: Easy, Normal and Exact feel different
+- [ ] Steps on: walk 1 m right and back slowly; the racket does the same. Then swing: no jump
+- [ ] Steps on for 10 minutes: note heat and battery
+- [ ] Calibration: the animation is clear without reading the text; forehand and backhand
+- [ ] Each lesson: a good repeat counts, a wrong one gives a fitting hint
+- [ ] Targets light up; hitting them counts
+- [ ] Two iPhones: connect, both aim, first serve, rally, score; one app closed and reopened
+- [ ] Shared screen during a rally shows both sides
+
 ## Second screen
 - [ ] Tablet or computer opens the page from the QR code; the racket follows the phone
 - [ ] A wrong code is refused

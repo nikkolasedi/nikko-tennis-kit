@@ -28,11 +28,14 @@ struct RootView: View {
                 motion: model.motion, preferences: model.preferences, haptics: model.haptics))
         }
         .fullScreenCover(isPresented: $model.isScreen, onDismiss: { model.coverClosed() }) { ScreenViewerView() }
+        .fullScreenCover(isPresented: $model.isRally, onDismiss: { model.coverClosed() }) { RallyView(session: RallySession(model: model)) }
+        .sheet(isPresented: $model.showsLessons) { LessonsView() }
         .task { await model.recover() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 // A half-finished calibration can't be trusted after an interruption.
                 model.isCalibrating = false
+                model.isRally = false
                 model.training.enterBackground()
             }
             if phase == .active { model.training.enterForeground() }

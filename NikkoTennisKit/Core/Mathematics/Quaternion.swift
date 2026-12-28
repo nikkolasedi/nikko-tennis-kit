@@ -45,6 +45,19 @@ struct Quaternion: Codable, Equatable, Sendable {
         self.init(w: cos(angle / 2), x: unit.x * s, y: unit.y * s, z: unit.z * s)
     }
 
+    /// Shortest rotation from one unit vector to another.
+    init(from a: Vector3, to b: Vector3) {
+        let d = a.dot(b)
+        if d < -0.99999 {
+            // Opposite: any axis at right angles will do.
+            let side = abs(a.x) < 0.9 ? Vector3.unitX : Vector3.unitY
+            self.init(axis: a.cross(side), angle: .pi)
+        } else {
+            let c = a.cross(b)
+            self = Quaternion(w: 1 + d, x: c.x, y: c.y, z: c.z).normalized
+        }
+    }
+
     /// Rotation that maps the standard axes onto the given orthonormal, right-handed
     /// axes (the matrix whose columns are `x`, `y`, `z`).
     init(columnsX cx: Vector3, y cy: Vector3, z cz: Vector3) {

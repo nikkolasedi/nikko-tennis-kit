@@ -4,6 +4,10 @@ import SwiftUI
 
 enum Viewpoint: String, CaseIterable, Identifiable {
     case player, follow, side, top, racket
+    /// Close behind the player, to copy the animation. Chosen by lessons, not by hand.
+    case coach
+
+    static let choices: [Viewpoint] = [.player, .follow, .side, .top, .racket]
 
     var id: String { rawValue }
 
@@ -14,6 +18,7 @@ enum Viewpoint: String, CaseIterable, Identifiable {
         case .side: return "Side"
         case .top: return "Top"
         case .racket: return "Racket"
+        case .coach: return "Coach"
         }
     }
 }
@@ -30,6 +35,10 @@ struct CourtFrame {
     var landedIn = false
     /// True from the hit until the next ball: time to look at the whole court.
     var ballWasHit = false
+    var demo: DemoFrame?
+    var target: CourtTarget?
+    /// The other player in a rally.
+    var opponent: RallyRacket?
 
     init() {}
 
@@ -53,6 +62,30 @@ struct CourtFrame {
             racketTrail = receiver.trail(at: time)
         }
         show(receiver.visibleBall, at: time)
+        guard let state = receiver.state else { return }
+        if ball == nil, let toss = state.toss { ball = toss.position(at: time, racketHead: nil) }
+        opponent = state.rally?.second
+        if let lesson = state.lesson, !lesson.isFinished {
+            target = lesson.target
+            let handedness = receiver.setup?.handedness ?? .right
+            demo = lesson.clip.frame(at: time, handedness: handedness).moved(by: lesson.lesson.demoOffset(handedness))
+        }
+    }
+
+    /// The same moment seen by the other player.
+    var turned: CourtFrame {
+        var frame = CourtFrame()
+        if let opponent {
+            let own = opponent.turned
+            frame.pose = RacketPose(orientation: own.orientation, headCenter: .zero)
+            frame.hand = own.hand
+        }
+        if let pose { frame.opponent = RallyRacket(orientation: pose.orientation, hand: hand).turned }
+        frame.ball = ball?.acrossTheNet
+        frame.ballTrail = ballTrail.map(\.acrossTheNet)
+        frame.landing = landing?.acrossTheNet
+        frame.landedIn = landedIn
+        return frame
     }
 
     private mutating func show(_ ball: BallAnimation?, at time: Double) {
@@ -105,6 +138,10 @@ final class CourtSceneCoordinator: NSObject {
     private var shadow = Entity()
     private var goodMark = Entity()
     private var badMark = Entity()
+    private var opponent = Entity()
+    private var figure = FigureEntity()
+    private var targetMark: Entity?
+    private var targetArea: CourtTarget?
     private var subscription: Cancellable?
 
     private var geometry: RacketGeometry?
@@ -157,6 +194,11 @@ final class CourtSceneCoordinator: NSObject {
             racket.addChild(axes)
             racket.isEnabled = false
             anchor.addChild(racket)
+            opponent.removeFromParent()
+            opponent = RacketEntity.make(view.geometry)
+            opponent.isEnabled = false
+            anchor.addChild(opponent)
+            figure.build(view.geometry, in: anchor)
         }
         axes.isEnabled = view.showsAxes
         if viewpoint != view.viewpoint {
@@ -193,6 +235,18 @@ final class CourtSceneCoordinator: NSObject {
         if let pose = frame.pose {
             racket.orientation = simd_quatf(pose.orientation)
             racket.position = SIMD3<Float>(frame.hand)
+        }
+        opponent.isEnabled = frame.opponent != nil
+        if let other = frame.opponent {
+            opponent.orientation = simd_quatf(other.orientation)
+            opponent.position = SIMD3<Float>(other.hand)
+        }
+        figure.show(frame.demo)
+        if targetArea != frame.target {
+            targetArea = frame.target
+            targetMark?.removeFromParent()
+            targetMark = frame.target.map { CourtEntity.target($0) }
+            if let targetMark { anchor.addChild(targetMark) }
         }
         place(racketDots, along: frame.racketTrail)
         place(ballDots, along: frame.ballTrail)
@@ -248,6 +302,10 @@ final class CourtSceneCoordinator: NSObject {
         case .top:
             wantedEye = Vector3(0, 29, 1)
             wantedTarget = .zero
+        case .coach:
+            let side = frame.demo.map { $0.head.x < 0 ? -1.0 : 1.0 } ?? -1
+            wantedEye = Vector3(0.35 * side, 2.0, 15.6)
+            wantedTarget = Vector3(0.35 * side, 1.05, 11.8)
         case .racket:
             let home = Vector3(frame.hand.x, 1.1, 11.9)
             wantedEye = home + Vector3(0, 0.6, 2.4)

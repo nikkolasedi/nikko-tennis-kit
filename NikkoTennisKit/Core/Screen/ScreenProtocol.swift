@@ -7,6 +7,8 @@ struct ScreenMessage: Codable, Equatable, Sendable {
     var setup: ScreenSetup?
     var state: ScreenState?
     var shot: ScreenShot?
+    /// The animated player for the current lesson step.
+    var demo: DemoMovie?
     /// The code was wrong.
     var denied: Bool?
 
@@ -16,6 +18,8 @@ struct ScreenMessage: Codable, Equatable, Sendable {
 /// First thing a viewer sends.
 struct ScreenHello: Codable, Sendable {
     var code: String
+    /// True for a second racket instead of a screen.
+    var isPlayer: Bool?
 }
 
 struct ScreenSetup: Codable, Equatable, Sendable {
@@ -42,6 +46,18 @@ struct ScreenState: Codable, Equatable, Sendable {
     var balls: Int
     /// The shot to show; nil clears the court for the next ball.
     var shotID: UUID?
+    var toss: BallToss?
+    var lesson: LessonStatus?
+    /// Whether to show the animated player.
+    var showsDemo: Bool?
+    var rally: ScreenRally?
+}
+
+/// Two players: the screen is divided. The first player's data is in the usual fields.
+struct ScreenRally: Codable, Equatable, Sendable {
+    var score: RallyScore
+    /// The second racket in the first player's court axes.
+    var second: RallyRacket?
 }
 
 /// The SIMULATED flight, sent once right after the hit so it never stutters.
@@ -80,6 +96,20 @@ struct ScreenShot: Codable, Equatable, Sendable {
         peak = shot.peakHeight
     }
 
+    /// A rally ball in the first player's court axes.
+    init(_ ball: RallyBall, id: UUID) {
+        self.id = id
+        hitTime = ball.hitTime
+        step = RallyBall.step
+        points = ball.points.map(\.rounded)
+        bounceTime = ball.bounceTime
+        landing = ball.landing?.rounded
+        outcome = ball.outcome
+        title = ball.outcome.title
+        speed = ball.points.count > 1 ? (ball.points[1] - ball.points[0]).magnitude / RallyBall.step * 3.6 : 0
+        assisted = true
+    }
+
     var animation: BallAnimation {
         let path = points.compactMap(Vector3.init(list:))
         let bounce = bounceTime.flatMap { time in
@@ -87,6 +117,11 @@ struct ScreenShot: Codable, Equatable, Sendable {
         }
         return BallAnimation(hitTime: hitTime, points: path, step: step, outcome: outcome, bounce: bounce)
     }
+}
+
+extension Quaternion {
+    /// x, y, z, w with four decimals, for messages.
+    var rounded: [Double] { [x, y, z, w].map { ($0 * 10_000).rounded() / 10_000 } }
 }
 
 extension SIMD3 where Scalar == Double {

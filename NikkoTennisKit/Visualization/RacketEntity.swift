@@ -4,11 +4,14 @@ import UIKit
 /// The virtual racket, in racket axes with the hand at the origin.
 @MainActor
 enum RacketEntity {
-    static func make(_ g: RacketGeometry) -> Entity {
+    /// - Parameter tint: draws the whole racket in one see-through color, as an example to copy.
+    static func make(_ g: RacketGeometry, tint: UIColor? = nil) -> Entity {
         let root = Entity()
-        let gold = SimpleMaterial(color: UIColor(red: 0.84, green: 0.71, blue: 0.35, alpha: 1), roughness: 0.35, isMetallic: false)
-        let dark = SimpleMaterial(color: UIColor(white: 0.16, alpha: 1), roughness: 0.8, isMetallic: false)
-        let strings = UnlitMaterial(color: UIColor(white: 0.75, alpha: 1))
+        var ghost = UnlitMaterial(color: tint ?? .systemTeal)
+        ghost.blending = .transparent(opacity: 0.55)
+        let gold: any RealityKit.Material = tint != nil ? ghost : SimpleMaterial(color: UIColor(red: 0.84, green: 0.71, blue: 0.35, alpha: 1), roughness: 0.35, isMetallic: false)
+        let dark: any RealityKit.Material = tint != nil ? ghost : SimpleMaterial(color: UIColor(white: 0.16, alpha: 1), roughness: 0.8, isMetallic: false)
+        let strings: any RealityKit.Material = tint != nil ? ghost : UnlitMaterial(color: UIColor(white: 0.75, alpha: 1))
 
         let center = Vector3(0, g.handToHeadCenter, 0)
         let halfWidth = g.headWidth / 2
@@ -70,15 +73,29 @@ enum RacketEntity {
         return root
     }
 
-    static func add(_ parent: Entity, _ tubes: [TubeMesh?], _ material: RealityKit.Material) {
-        let descriptors = tubes.compactMap { $0 }.map { tube in
+    static func add(_ parent: Entity, _ tubes: [TubeMesh?], _ material: any RealityKit.Material) {
+        guard let mesh = try? mesh(tubes.compactMap { $0 }) else { return }
+        parent.addChild(ModelEntity(mesh: mesh, materials: [material]))
+    }
+
+    /// Arrow on the ground that points at the net.
+    static func netArrow() -> Entity {
+        let root = Entity()
+        let y = 0.02
+        add(root, [TubeMesh(path: [Vector3(0, y, 11.2), Vector3(0, y, 10.2)], radius: 0.02, sides: 8),
+                   TubeMesh(path: [Vector3(-0.18, y, 10.45), Vector3(0, y, 10.2), Vector3(0.18, y, 10.45)], radius: 0.02, sides: 8)],
+            UnlitMaterial(color: SceneColor.gold))
+        return root
+    }
+
+    static func mesh(_ tubes: [TubeMesh]) throws -> MeshResource {
+        let descriptors = tubes.map { tube in
             var descriptor = MeshDescriptor()
             descriptor.positions = MeshBuffers.Positions(tube.positions)
             descriptor.normals = MeshBuffers.Normals(tube.normals)
             descriptor.primitives = .triangles(tube.indices)
             return descriptor
         }
-        guard !descriptors.isEmpty, let mesh = try? MeshResource.generate(from: descriptors) else { return }
-        parent.addChild(ModelEntity(mesh: mesh, materials: [material]))
+        return try MeshResource.generate(from: descriptors)
     }
 }

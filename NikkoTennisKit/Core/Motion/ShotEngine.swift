@@ -6,6 +6,69 @@ enum ShotCue: Equatable, Sendable {
     case rhythm(beats: [Double])
     case hit(Shot)
     case missed
+    case lesson(LessonEvent)
+}
+
+/// How exactly the player has to meet the ball.
+enum TimingHelp: String, Codable, CaseIterable, Sendable {
+    /// Finds the hit near the last beep.
+    case easy
+    case normal
+    /// Whatever the racket does at the beep counts.
+    case exact
+
+    /// Around the last beep, s. In a real session most hits came 0.1 to 0.4 s early.
+    var beatWindow: ClosedRange<Double> {
+        switch self {
+        case .easy: return -0.6...0.45
+        case .normal: return -0.15...0.15
+        case .exact: return 0...0
+        }
+    }
+
+    /// Around the press, s. Presses in real recordings were up to 0.29 s after and 0.18 s
+    /// before the peak.
+    var pressWindow: ClosedRange<Double> {
+        switch self {
+        case .easy: return -0.35...0.20
+        case .normal: return -0.12...0.08
+        case .exact: return 0...0
+        }
+    }
+}
+
+/// SIMULATED toss: thrown up in front of the racket, the ball is at its highest point, and
+/// so at rest, exactly on the last beep.
+struct BallToss: Codable, Equatable, Sendable {
+    /// How long before the beep the ball appears, s.
+    static let rise = 0.40
+    /// How long it is drawn towards the racket before the beep, s.
+    static let approach = 0.15
+
+    var apexTime: Double
+    /// Where the hit is expected, court axes.
+    var apex: Vector3
+
+    init(apexTime: Double, handedness: Handedness, displacement: Vector3 = .zero) {
+        self.apexTime = apexTime
+        let side = handedness == .right ? 1.0 : -1.0
+        let beside = Vector3(displacement.x + side * 0.55, -0.05, displacement.z - 0.45)
+        apex = Court.handHome(handedness) + beside
+    }
+
+    /// Nil before the ball appears.
+    func position(at time: Double, racketHead: Vector3?) -> Vector3? {
+        guard time >= apexTime - Self.rise else { return nil }
+        var center = apex
+        if let racketHead {
+            let share = min(max((time - apexTime + Self.approach) / Self.approach, 0), 1)
+            // Only over a short way: this hides small position errors, not a missing swing.
+            if (racketHead - apex).magnitude < 0.8, time <= apexTime { center += (racketHead - apex) * share }
+        }
+        let since = time - apexTime
+        center.y = max(center.y - BallPhysics.gravity / 2 * since * since, BallPhysics.radius)
+        return center
+    }
 }
 
 struct ShotConfiguration: Sendable {
@@ -20,17 +83,16 @@ struct ShotConfiguration: Sendable {
     var notice = 0.15
     /// Time to see the result before the next beeps, s.
     var pause = 0.6
-    /// The hit is looked for this long around the last beep, s. Generous on purpose:
-    /// the rhythm only replaces the button.
-    var beatWindow = 0.45
-    /// Presses in real recordings were up to 0.29 s after and 0.18 s before the peak.
-    var pressWindow: ClosedRange<Double> = -0.35...0.20
+    var timing = TimingHelp.easy
     /// A steep or sideways swing in rhythm mode reaches at least this head speed, m/s.
     var minimumSpeed = 2.5
     /// An ordinary stroke is decided once its speed towards the net falls to this share of
     /// its peak, and must have reached at least this, m/s.
     var peakShare = 0.85
     var minimumForwardSpeed = 1.2
+    /// Long before the beep only a clear stroke counts, not the start of a backswing, m/s.
+    var earlyForwardSpeed = 2.2
+    var early = 0.35
     /// Any other swing is decided when it hasn't become faster for this long, s. The racket
     /// drop before a forehand is fast too, but the stroke follows within this time.
     var steepDelay = 0.30
@@ -61,6 +123,15 @@ struct ShotEngine: Sendable {
     /// When the last beep of the current round is due, sensor time. Nil between rounds.
     private(set) var beat: Double?
 
+    /// In a rally the other player's ball sets the time, not a rhythm.
+    var isRally = false
+    /// Movement of the player from the home position, m.
+    var displacement = Vector3.zero
+    /// Largest distance between player and ball that is helped over, m.
+    var reach = Double.infinity
+    /// Where the ball will be hit, court axes. Nil means in front of the racket.
+    private(set) var contactPoint: Vector3?
+
     private var nextBeat: Double?
     private var isDecided = false
     private var history: [(moment: RacketMoment, clipped: Bool)] = []
@@ -87,19 +158,39 @@ struct ShotEngine: Sendable {
         press = nil
         ball = nil
         lastMissed = false
+        contactPoint = nil
+    }
+
+    /// Rally: hit a ball at this time and place.
+    mutating func schedule(beat: Double, contact: Vector3?) {
+        reset()
+        nextBeat = beat
+        contactPoint = contact
+    }
+
+    /// Distance from where the player would meet a ball to where it really is, sideways, m.
+    func distance(displacement: Vector3) -> Double {
+        guard let contactPoint else { return 0 }
+        return abs(BallToss(apexTime: 0, handedness: handedness, displacement: displacement).apex.x - contactPoint.x)
+    }
+
+    /// The toss to draw while the player waits for the last beep.
+    func toss(displacement: Vector3) -> BallToss? {
+        guard mode == .automatic, contactPoint == nil, let beat, !isDecided || lastMissed else { return nil }
+        return BallToss(apexTime: beat, handedness: handedness, displacement: displacement)
     }
 
     mutating func process(_ moment: RacketMoment, clipped: Bool) -> [ShotCue] {
         let now = moment.timestamp
         history.append((moment, clipped))
-        history.removeAll { now - $0.moment.timestamp > 1 }
+        history.removeAll { now - $0.moment.timestamp > 1.2 }
         switch mode {
         case .off:
             return []
         case .volumeButton:
-            guard let press, now >= press + configuration.pressWindow.upperBound else { return [] }
+            guard let press, now >= press + configuration.timing.pressWindow.upperBound else { return [] }
             self.press = nil
-            return hit(in: (press + configuration.pressWindow.lowerBound)...(press + configuration.pressWindow.upperBound), beat: nil)
+            return hit(in: window(press, configuration.timing.pressWindow), beat: nil)
         case .automatic:
             return keepRhythm(moment)
         }
@@ -108,6 +199,7 @@ struct ShotEngine: Sendable {
     private mutating func keepRhythm(_ moment: RacketMoment) -> [ShotCue] {
         let c = configuration
         let now = moment.timestamp
+        if isRally, nextBeat == nil { return [] }
         let next = nextBeat ?? now + c.firstHit
         nextBeat = next
 
@@ -117,10 +209,10 @@ struct ShotEngine: Sendable {
             isDecided = false
             ball = nil
             lastMissed = false
-            return [.rhythm(beats: c.beats.map { max(next - $0 - now, 0) })]
+            return [.rhythm(beats: c.beats.map { next - $0 - now }.filter { $0 >= 0 })]
         }
 
-        let window = (beat - c.beatWindow)...(beat + c.beatWindow)
+        let window = window(beat, c.timing.beatWindow)
         guard now >= window.lowerBound else { return [] }
         var cues: [ShotCue] = []
         if !isDecided {
@@ -136,10 +228,19 @@ struct ShotEngine: Sendable {
         if now >= window.upperBound {
             self.beat = nil
             // A high ball may still be in the air: show where it lands before the next beeps.
+            guard !isRally else {
+                nextBeat = nil
+                return cues
+            }
             let landed = (ball?.decided ?? 0) + c.pause + (c.beats.first ?? 0)
             nextBeat = max(beat + c.interval, landed)
         }
         return cues
+    }
+
+    /// At least one sample wide, so an exact moment still finds the sample nearest to it.
+    private func window(_ center: Double, _ range: ClosedRange<Double>) -> ClosedRange<Double> {
+        (center + min(range.lowerBound, -0.006))...(center + max(range.upperBound, 0.006))
     }
 
     private func isOver(_ fastest: RacketMoment, in window: ClosedRange<Double>, now: RacketMoment) -> Bool {
@@ -147,14 +248,24 @@ struct ShotEngine: Sendable {
         let top = swingSpeed(fastest)
         let forward = mostForward(in: window)?.forwardSpeed ?? 0
         let isEnding = now.timestamp >= window.upperBound
+        if configuration.timing == .exact { return isEnding && max(top, forward) >= c.minimumForwardSpeed }
         if forward >= max(c.minimumForwardSpeed, c.forwardShare * top) {
             return isEnding || now.forwardSpeed < c.peakShare * forward
         }
         return top >= c.minimumSpeed && (isEnding || now.timestamp - fastest.timestamp >= c.steepDelay)
     }
 
+    /// Long before the beep, only clear strokes towards the net.
+    private func candidates(in window: ClosedRange<Double>) -> [RacketMoment] {
+        history.map(\.moment).filter { moment in
+            guard window.contains(moment.timestamp) else { return false }
+            guard let beat, moment.timestamp < beat - configuration.early else { return true }
+            return moment.forwardSpeed >= configuration.earlyForwardSpeed
+        }
+    }
+
     private func mostForward(in window: ClosedRange<Double>) -> RacketMoment? {
-        history.map(\.moment).filter { window.contains($0.timestamp) }.max { $0.forwardSpeed < $1.forwardSpeed }
+        candidates(in: window).max { $0.forwardSpeed < $1.forwardSpeed }
     }
 
     /// Head speed, or zero while the racket is taken back.
@@ -164,7 +275,7 @@ struct ShotEngine: Sendable {
     }
 
     private func fastest(in window: ClosedRange<Double>) -> RacketMoment? {
-        history.map(\.moment).filter { window.contains($0.timestamp) }.max { swingSpeed($0) < swingSpeed($1) }
+        candidates(in: window).max { swingSpeed($0) < swingSpeed($1) }
     }
 
     private func contact(in window: ClosedRange<Double>) -> RacketMoment? {
@@ -175,9 +286,13 @@ struct ShotEngine: Sendable {
 
     private mutating func hit(in window: ClosedRange<Double>, beat: Double?) -> [ShotCue] {
         guard let moment = contact(in: window) else { return [] }
+        if contactPoint != nil, distance(displacement: displacement) > reach {
+            lastMissed = true
+            return [.missed]
+        }
         let shot = Shot(mode: mode, handedness: handedness, contact: moment,
                         timingOffset: beat.map { moment.timestamp - $0 },
-                        clipped: history.contains(where: \.clipped), assist: assist)
+                        clipped: history.contains(where: \.clipped), assist: assist, ballAt: contactPoint)
         shots.append(shot)
         ball = BallAnimation(hitTime: moment.timestamp, shot: shot)
         lastMissed = false

@@ -38,7 +38,7 @@ the middle of the net, x right, y up, z towards the player.
 | Value | Definition |
 | --- | --- |
 | Racket head speed | Phone speed from integrated acceleration, plus rotation rate times the distance from phone to head centre |
-| Hit moment | Highest head speed towards the net; for steep or sideways swings, highest head speed. Searched within 0.45 s of the last beep, or from 0.35 s before to 0.20 s after the button press |
+| Hit moment | Highest head speed towards the net; for steep or sideways swings, highest head speed. Searched from 0.60 s before to 0.45 s after the last beep, or 0.35 s before to 0.20 s after the press (Easy); 0.15 s either side, or 0.12 s before to 0.08 s after (Normal); that moment itself (Exact) |
 | Timing | Hit moment minus beat. Less than 30 ms counts as on time |
 | Ball speed | 1.4 times the racket speed along the face normal (rebound factor 0.40), friction of 0.5 across it, after power assist |
 | Power assist | 17 m/s divided by the middle peak forward speed of three calibration swings, from 1 to 8. Adjustable on the Train screen |
@@ -48,3 +48,19 @@ the middle of the net, x right, y up, z towards the player.
 | Bounce | Restitution 0.75, friction 0.6 |
 | In | First bounce inside the opponent's singles court, lines included |
 | Over the net | Gap between the ball and the top of the net where it crosses |
+
+## Lessons
+
+Angles between the racket and the wanted direction; x is the racket side. Starting values
+from one player's forehands, to be reviewed by a coach.
+
+| Step | Good when |
+| --- | --- |
+| 1 Racket back | Strings within 55° of the ground, tip within 55° of straight behind |
+| 2 Pull forward | Strings within 32° of the net, tip within 55° of sideways |
+| 3 Push through | As step 2, and the hand has gone 18 cm towards the net |
+| 4 Finish | Racket across the body, tip pointing back |
+| Full swing | Step 1 within 1 s before the stroke, step 2 during it, the head 22 cm towards the net with the strings facing it, then step 4 |
+
+Single steps must be held for 0.25 s, starting from the step before. In a real session with
+nine full swings eight passed; in one where the player stopped in front, none did.

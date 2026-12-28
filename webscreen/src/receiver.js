@@ -4,12 +4,13 @@ const DELAY = 0.05;
 const TRAIL = 0.6;
 
 export class Receiver {
-  setup = null; state = null; shot = null;
+  setup = null; state = null; shot = null; demo = null;
   #history = []; #offset = Infinity; #lastArrival = null;
 
   receive(message, now) {
     if (message.setup) this.setup = message.setup;
     if (message.shot) this.shot = message.shot;
+    if (message.demo) this.demo = message.demo;
     const state = message.state;
     if (!state) return;
     if (this.state && state.time < this.state.time - 1) { this.#history = []; this.#offset = Infinity; }
@@ -50,6 +51,14 @@ export function ballPosition(shot, time) {
   const i = Math.min(Math.floor(exact), shot.points.length - 1);
   const a = shot.points[i], b = shot.points[i + 1];
   return b ? a.map((v, k) => v + (b[k] - v) * (exact - i)) : a;
+}
+
+/** The tossed ball rises, stands still on the last beep and falls. Same as BallToss in the app. */
+export function tossPosition(toss, time) {
+  const RISE = 0.4;
+  if (!toss || time < toss.apexTime - RISE) return null;
+  const since = time - toss.apexTime;
+  return [toss.apex[0], Math.max(toss.apex[1] - 9.80665 / 2 * since * since, 0.033), toss.apex[2]];
 }
 
 /** Racket time at which the result is known. */

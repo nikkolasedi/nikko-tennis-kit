@@ -12,7 +12,9 @@ struct ScreenViewerView: View {
         NavigationStack {
             Group {
                 switch client.state {
-                case .searching, .wrongCode: search
+                case .searching, .wrongCode:
+                    RacketSearch(client: client, chosen: $chosen, code: $code,
+                                 instruction: "On the racket iPhone, open Train, tap Screen and turn it on.")
                 case .connecting: ProgressView("Connecting…")
                 case .connected, .lost: court
                 }
@@ -33,45 +35,17 @@ struct ScreenViewerView: View {
         }
     }
 
-    private var search: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("On the racket iPhone, open Train, tap Screen and turn it on.").foregroundStyle(Theme.secondaryText)
-            if let error = client.searchError { NoticeBanner(text: error, color: Theme.error) }
-            if client.state == .wrongCode { NoticeBanner(text: "That code didn't work. Check it on the racket iPhone.", color: Theme.error) }
-            if client.rackets.isEmpty {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Looking for a racket nearby…").foregroundStyle(Theme.text)
-                }
-            }
-            ForEach(client.rackets) { racket in
-                Button { chosen = racket } label: {
-                    HStack {
-                        Label(racket.name, systemImage: "figure.tennis").foregroundStyle(Theme.text)
-                        Spacer()
-                        if chosen == racket { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
-                    }
-                    .card()
-                }
-            }
-            if let racket = chosen ?? (client.rackets.count == 1 ? client.rackets.first : nil) {
-                TextField("Code from the racket iPhone", text: $code)
-                    .keyboardType(.numberPad)
-                    .font(.title2.weight(.bold)).monospacedDigit()
-                    .card()
-                Button("Connect") { client.connect(to: racket, code: code) }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .disabled(code.count != 6)
-            }
-            Spacer()
-        }
-        .padding(20)
-    }
-
     private var court: some View {
         VStack(spacing: 12) {
-            CourtSceneView(geometry: client.receiver.setup?.geometry ?? RacketGeometry(), viewpoint: viewpoint) { _ in
-                client.courtFrame()
+            VStack(spacing: 4) {
+                CourtSceneView(geometry: client.receiver.setup?.geometry ?? RacketGeometry(),
+                               viewpoint: client.status?.lesson?.lesson == .shadow ? .coach : viewpoint) { _ in client.courtFrame() }
+                if client.status?.rally != nil {
+                    // The second player's side of the net.
+                    CourtSceneView(geometry: client.receiver.setup?.geometry ?? RacketGeometry(), viewpoint: viewpoint) { _ in
+                        client.courtFrame().turned
+                    }
+                }
             }
             .overlay(alignment: .topTrailing) { originNote.padding(10) }
             .overlay(alignment: .top) { result.padding(.top, 48) }
@@ -83,12 +57,12 @@ struct ScreenViewerView: View {
                 HStack {
                     Text(status.hint).foregroundStyle(Theme.text)
                     Spacer()
-                    Text("\(status.ballsIn)/\(status.balls) in").monospacedDigit().foregroundStyle(Theme.accent)
+                    Text(status.rally.map { "\($0.score.host) : \($0.score.guest)" } ?? status.lesson.map { "\($0.count)/\($0.needed)" } ?? "\(status.ballsIn)/\(status.balls) in").monospacedDigit().foregroundStyle(Theme.accent)
                 }
                 .font(.headline)
             }
             Picker("Viewpoint", selection: $viewpoint) {
-                ForEach(Viewpoint.allCases) { Text($0.title).tag($0) }
+                ForEach(Viewpoint.choices) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
         }
@@ -111,6 +85,8 @@ struct ScreenViewerView: View {
     @ViewBuilder private var result: some View {
         if let count = client.status?.countdown {
             Text("\(count)").font(.system(size: 96, weight: .bold)).monospacedDigit().foregroundStyle(Theme.accent)
+        } else if client.status?.rally != nil {
+            EmptyView()
         } else if let shot = client.decidedShot {
             VStack(spacing: 4) {
                 Text(shot.title.uppercased()).font(.system(size: 52, weight: .heavy)).foregroundStyle(shot.outcome.color)
@@ -138,5 +114,50 @@ struct BeatDots: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Finds the first racket nearby and asks for its code.
+struct RacketSearch: View {
+    let client: ScreenClient
+    @Binding var chosen: ScreenClient.Racket?
+    @Binding var code: String
+    let instruction: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(instruction).foregroundStyle(Theme.secondaryText)
+            if let error = client.searchError { NoticeBanner(text: error, color: Theme.error) }
+            if client.state == .wrongCode { NoticeBanner(text: "That code didn't work. Check it on the racket iPhone.", color: Theme.error) }
+            if client.state == .connecting || client.state == .lost {
+                ProgressView("Connecting…")
+            } else if client.rackets.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Looking for a racket nearby…").foregroundStyle(Theme.text)
+                }
+            }
+            ForEach(client.rackets) { racket in
+                Button { chosen = racket } label: {
+                    HStack {
+                        Label(racket.name, systemImage: "figure.tennis").foregroundStyle(Theme.text)
+                        Spacer()
+                        if chosen == racket { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                    }
+                    .card()
+                }
+            }
+            if let racket = chosen ?? (client.rackets.count == 1 ? client.rackets.first : nil) {
+                TextField("Code from the racket iPhone", text: $code)
+                    .keyboardType(.numberPad)
+                    .font(.title2.weight(.bold)).monospacedDigit()
+                    .card()
+                Button("Connect") { client.connect(to: racket, code: code) }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(code.count != 6)
+            }
+            Spacer()
+        }
+        .padding(20)
     }
 }

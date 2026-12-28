@@ -18,8 +18,17 @@ struct Preferences: Codable, Equatable, Sendable {
     var phoneOffset = RacketGeometry().phoneOffset
     /// Racket speed multiplier for the ball; 1 is real. Learned during calibration.
     var assistPower = 3.0
+    /// Backhand power as a multiple of the forehand's. Learned during calibration.
+    var backhandRatio = 1.0
     /// Helps ordinary shots over the net.
     var netHelp = true
+    var timing = TimingHelp.easy
+    /// How the animated player stands.
+    var stance = Stance.open
+    /// Follows the player's steps with the rear camera.
+    var usesCamera = false
+    /// Highest level passed per lesson, counted from 1.
+    var lessonProgress: [String: Int] = [:]
     /// From one hit to the next in rhythm mode, s.
     var rhythmInterval = ShotConfiguration().interval
 
@@ -42,7 +51,12 @@ struct Preferences: Codable, Equatable, Sendable {
         // Version 0.3 had one switch for both kinds of help.
         let wasReal = try decoder.container(keyedBy: OldKeys.self).decodeIfPresent(Bool.self, forKey: .assistEnabled) == false
         assistPower = wasReal ? 1 : try c.decodeIfPresent(Double.self, forKey: .assistPower) ?? d.assistPower
+        backhandRatio = try c.decodeIfPresent(Double.self, forKey: .backhandRatio) ?? d.backhandRatio
         netHelp = try c.decodeIfPresent(Bool.self, forKey: .netHelp) ?? !wasReal
+        timing = try c.decodeIfPresent(TimingHelp.self, forKey: .timing) ?? d.timing
+        stance = try c.decodeIfPresent(Stance.self, forKey: .stance) ?? d.stance
+        usesCamera = try c.decodeIfPresent(Bool.self, forKey: .usesCamera) ?? d.usesCamera
+        lessonProgress = try c.decodeIfPresent([String: Int].self, forKey: .lessonProgress) ?? d.lessonProgress
         rhythmInterval = try c.decodeIfPresent(Double.self, forKey: .rhythmInterval) ?? d.rhythmInterval
     }
 
@@ -61,7 +75,13 @@ struct Preferences: Codable, Equatable, Sendable {
 
     private enum OldKeys: String, CodingKey { case assistEnabled }
 
-    var assist: BallAssist { BallAssist(power: assistPower, lift: netHelp) }
+    var assist: BallAssist { assist(aim: nil, lift: netHelp) }
+
+    func assist(aim: BallAssist.Aim?, lift: Bool = true) -> BallAssist {
+        var assist = BallAssist(power: assistPower, lift: lift, aim: aim)
+        if abs(backhandRatio - 1) > 0.01 { assist.backhandPower = max(assistPower * backhandRatio, 1) }
+        return assist
+    }
 
     /// The saved calibration, or perfect alignment clearly marked as an assumption.
     var activeCalibration: CalibrationProfile {

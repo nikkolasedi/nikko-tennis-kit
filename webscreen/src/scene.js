@@ -3,7 +3,7 @@ import {
   HemisphereLight, InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
   PCFSoftShadowMap, PerspectiveCamera, Quaternion, Scene, SphereGeometry, TubeGeometry, Vector3, WebGLRenderer,
 } from 'three';
-import { ballPosition } from './receiver.js';
+import { ballPosition, tossPosition } from './receiver.js';
 
 const HALF_LENGTH = 11.885, SINGLES = 4.115, DOUBLES = 5.485, SERVICE = 6.4, NET_WIDTH = 6.4;
 const netHeight = (x) => 0.914 + (1.07 - 0.914) * Math.min(Math.abs(x) / NET_WIDTH, 1);
@@ -14,9 +14,12 @@ export class CourtScene {
   #scene = new Scene();
   #camera = new PerspectiveCamera(50, 1, 0.1, 120);
   #eye = new Vector3(0, 2.6, 16.2);
-  #target = new Vector3(0, 0.6, 2);
+  #target3 = new Vector3(0, 0.6, 2);
   #orbit = { yaw: 0, pitch: 0 };
-  #racket = null; #geometryKey = '';
+  #racket = null; #second = null; #figure = null; #target = null; #targetKey = ''; #geometryKey = '';
+  /** Camera of the second player when the screen is divided. */
+  #secondCamera = new PerspectiveCamera(50, 1, 0.1, 120);
+  #size = [1, 1];
   #headDistance = 0.415;
 
   constructor(canvas) {
@@ -99,12 +102,33 @@ export class CourtScene {
     const key = JSON.stringify(g);
     if (key === this.#geometryKey) return;
     this.#geometryKey = key;
-    if (this.#racket) this.#scene.remove(this.#racket);
+    for (const old of [this.#racket, this.#second, this.#figure?.root]) if (old) this.#scene.remove(old);
+    this.#headDistance = g.length - g.headLength / 2 - g.handOffset;
+    this.#racket = this.#makeRacket(g);
+    this.#second = this.#makeRacket(g);
+    this.#figure = this.#makeFigure(g);
+    this.#scene.add(this.#racket, this.#second, this.#figure.root);
+  }
+
+  /** The animated player with a see-through racket. */
+  #makeFigure(g) {
     const root = new Group();
-    const gold = new MeshStandardMaterial({ color: 0xd7b45a, roughness: 0.35, metalness: 0.25 });
-    const dark = new MeshStandardMaterial({ color: 0x2b2b2e, roughness: 0.85 });
+    const skin = new MeshStandardMaterial({ color: 0x9fb0d0, roughness: 0.7 });
+    const head = new Mesh(new SphereGeometry(0.11, 24, 16), skin);
+    const rod = new CylinderGeometry(1, 1, 1, 16).translate(0, 0.5, 0);
+    const bones = Array.from({ length: 11 }, () => new Mesh(rod, skin));
+    for (const part of [head, ...bones]) part.castShadow = true;
+    const racket = this.#makeRacket(g, new MeshBasicMaterial({ color: 0x40c8d8, transparent: true, opacity: 0.6 }));
+    root.add(head, racket, ...bones);
+    root.visible = false;
+    return { root, head, bones, racket };
+  }
+
+  #makeRacket(g, tint = null) {
+    const root = new Group();
+    const gold = tint ?? new MeshStandardMaterial({ color: 0xd7b45a, roughness: 0.35, metalness: 0.25 });
+    const dark = tint ?? new MeshStandardMaterial({ color: 0x2b2b2e, roughness: 0.85 });
     const center = g.length - g.headLength / 2 - g.handOffset;
-    this.#headDistance = center;
     const a = g.headWidth / 2, b = g.headLength / 2;
     const rim = (t) => new Vector3(a * Math.cos(t), center + b * Math.sin(t), 0);
     const add = (geometry, material) => { const m = new Mesh(geometry, material); m.castShadow = true; root.add(m); return m; };
@@ -124,8 +148,54 @@ export class CourtScene {
       const y = i / 10 * b, x = a * Math.sqrt(1 - (y / b) ** 2);
       strings.push(new Vector3(-x, center + y, 0), new Vector3(x, center + y, 0));
     }
-    root.add(new LineSegments(new BufferGeometry().setFromPoints(strings), new LineBasicMaterial({ color: 0xe8e8e8 })));
-    this.#racket = root;
+    root.add(new LineSegments(new BufferGeometry().setFromPoints(strings), new LineBasicMaterial({ color: tint ? 0x40c8d8 : 0xe8e8e8 })));
+    root.visible = false;
+    return root;
+  }
+
+  #showFigure(demo, visible, time) {
+    if (!this.#figure) return;
+    const { root, head, bones, racket } = this.#figure;
+    root.visible = Boolean(visible && demo?.frames.length);
+    if (!root.visible) return;
+    const exact = (time / demo.step) % demo.frames.length;
+    const a = demo.frames[Math.floor(exact)], b = demo.frames[(Math.floor(exact) + 1) % demo.frames.length];
+    const share = exact - Math.floor(exact);
+    const n = a.map((v, i) => v + (b[i] - v) * share);
+    racket.visible = true;
+    racket.quaternion.slerpQuaternions(new Quaternion(...a.slice(0, 4)), new Quaternion(...b.slice(0, 4)), share);
+    racket.position.set(n[4], n[5], n[6]);
+    head.position.set(n[7], n[8], n[9]);
+    const up = new Vector3(0, 1, 0);
+    bones.forEach((bone, i) => {
+      const from = new Vector3(...n.slice(10 + i * 6, 13 + i * 6)), line = new Vector3(...n.slice(13 + i * 6, 16 + i * 6)).sub(from);
+      const length = line.length();
+      bone.position.copy(from);
+      bone.scale.set(demo.radii[i], length, demo.radii[i]);
+      bone.quaternion.setFromUnitVectors(up, line.normalize());
+    });
+  }
+
+  #showTarget(target) {
+    const key = JSON.stringify(target ?? null);
+    if (key === this.#targetKey) return;
+    this.#targetKey = key;
+    if (this.#target) this.#scene.remove(this.#target);
+    this.#target = null;
+    if (!target) return;
+    const { x, z, halfWidth: w, halfDepth: d } = target;
+    const root = new Group();
+    const add = (size, position, opacity) => {
+      const mesh = new Mesh(new BoxGeometry(...size), new MeshBasicMaterial({ color: 0xf2d58a, transparent: true, opacity }));
+      mesh.position.set(...position);
+      root.add(mesh);
+    };
+    add([2 * w, 0.01, 2 * d], [x, 0.016, z], 0.3);
+    for (const s of [-1, 1]) {
+      add([2 * w, 0.02, 0.12], [x, 0.02, z + s * d], 1);
+      add([0.12, 0.02, 2 * d], [x + s * w, 0.02, z], 1);
+    }
+    this.#target = root;
     this.#scene.add(root);
   }
 
@@ -145,6 +215,7 @@ export class CourtScene {
 
   resize(width, height) {
     this.renderer.setSize(width, height, false);
+    this.#size = [width, height];
     this.#camera.aspect = width / height;
     // Keep the court's width in view on tall, narrow screens.
     this.#camera.fov = width >= height ? 42 : 58;
@@ -178,12 +249,27 @@ export class CourtScene {
     }
     this.#place(this.racketTrail, receiver.trail(time).map((s) => this.#head(s)));
 
+    const { state, setup } = receiver;
+    const lesson = state?.lesson && !state.lesson.isFinished ? state.lesson : null;
+    this.#showTarget(lesson?.target);
+    this.#showFigure(receiver.demo, state?.showsDemo, time);
+    const second = state?.rally?.second;
+    if (this.#second) {
+      this.#second.visible = Boolean(second);
+      if (second) {
+        const q = second.orientation;
+        this.#second.quaternion.slerp(new Quaternion(q.x, q.y, q.z, q.w), 1 - Math.exp(-elapsed * 40));
+        this.#second.position.lerp(new Vector3(...second.hand), 1 - Math.exp(-elapsed * 40));
+      }
+    }
+
     const shot = receiver.visibleShot;
-    const position = shot && ballPosition(shot, time);
+    const flying = shot && ballPosition(shot, time);
+    const position = flying || tossPosition(state?.toss, time);
     this.ball.visible = Boolean(position);
     if (position) this.ball.position.set(...position);
     const flown = [];
-    if (position) {
+    if (flying) {
       const end = Math.min(time, shot.hitTime + (shot.points.length - 1) * shot.step);
       for (let i = 0; i < 140; i++) flown.push(new Vector3(...ballPosition(shot, shot.hitTime + (end - shot.hitTime) * i / 139)));
     }
@@ -193,15 +279,43 @@ export class CourtScene {
       this.mark.position.set(shot.landing[0], 0.02, shot.landing[2]);
       this.mark.material.color.set(shot.outcome === 'good' ? 0x4fd98c : 0xe35d6a);
     }
-    this.#moveCamera(position, elapsed);
+    this.#moveCamera(state?.rally ? null : flying, elapsed, lesson?.lesson === 'shadow' ? 'coach' : this.view, setup?.handedness);
+    if (state?.rally) this.#drawBoth(); else this.#drawOne();
+  }
+
+  #drawOne() {
+    const [width, height] = this.#size;
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, width, height);
+    this.#camera.aspect = width / height;
+    this.#camera.updateProjectionMatrix();
     this.renderer.render(this.#scene, this.#camera);
   }
 
-  #moveCamera(ball, elapsed) {
+  /** Each player from behind: side by side on wide screens, one above the other on tall ones. */
+  #drawBoth() {
+    const [width, height] = this.#size;
+    const wide = width >= height;
+    const w = wide ? width / 2 : width, h = wide ? height : height / 2;
+    this.#secondCamera.position.set(-this.#eye.x, this.#eye.y, -this.#eye.z);
+    this.#secondCamera.lookAt(-this.#target3.x, this.#target3.y, -this.#target3.z);
+    this.renderer.setScissorTest(true);
+    [[this.#camera, 0, wide ? 0 : h], [this.#secondCamera, wide ? w : 0, 0]].forEach(([camera, x, y]) => {
+      camera.fov = w >= h ? 46 : 58;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      this.renderer.setViewport(x, y, w, h);
+      this.renderer.setScissor(x, y, w, h);
+      this.renderer.render(this.#scene, camera);
+    });
+  }
+
+  #moveCamera(ball, elapsed, view, handedness) {
     let eye = [0, 2.6, 16.2], target = [0, 0.6, 2];
-    if (this.view === 'side') { eye = [27, 12, 0]; target = [0, 0, 0]; }
-    else if (this.view === 'top') { eye = [0, 34, 1]; target = [0, 0, 0]; }
-    else if (this.view === 'ball' && ball) { eye = [ball[0] * 0.7, Math.max(ball[1], 0.5) + 1.6, ball[2] + 5.5]; target = ball; }
+    if (view === 'coach') { const x = handedness === 'left' ? 0.35 : -0.35; eye = [x, 2, this.#size[0] < this.#size[1] ? 17.6 : 15.6]; target = [x, 1.05, 11.8]; }
+    else if (view === 'side') { eye = [27, 12, 0]; target = [0, 0, 0]; }
+    else if (view === 'top') { eye = [0, 34, 1]; target = [0, 0, 0]; }
+    else if (view === 'ball' && ball) { eye = [ball[0] * 0.7, Math.max(ball[1], 0.5) + 1.6, ball[2] + 5.5]; target = ball; }
     // Rise after the hit: from low down the far half is only a thin strip.
     // Look up and step back for balls that fly high.
     else if (ball) {
@@ -217,8 +331,8 @@ export class CourtScene {
     offset.y = Math.max(offset.y, 0.2 - wantedTarget.y);
     const share = 1 - Math.exp(-elapsed * 5);
     this.#eye.lerp(offset.add(wantedTarget), share);
-    this.#target.lerp(wantedTarget, share);
+    this.#target3.lerp(wantedTarget, share);
     this.#camera.position.copy(this.#eye);
-    this.#camera.lookAt(this.#target);
+    this.#camera.lookAt(this.#target3);
   }
 }

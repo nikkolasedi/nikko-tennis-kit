@@ -29,6 +29,12 @@ final class QuaternionTests: XCTestCase {
         }
     }
 
+    func testShortestRotationBetweenDirections() {
+        for (a, b) in [(Vector3.unitY, Vector3.unitX), (.unitY, -.unitY), (.unitY, .unitY), (.unitX, Vector3(-0.6, 0.8, 0))] {
+            assertClose(Quaternion(from: a, to: b).act(a), b, 1e-6)
+        }
+    }
+
     func testAngleIgnoresSign() {
         let q = Quaternion(axis: .unitY, angle: 0.4)
         let negated = Quaternion(w: -q.w, x: -q.x, y: -q.y, z: -q.z)

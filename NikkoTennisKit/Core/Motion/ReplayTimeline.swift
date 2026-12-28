@@ -45,7 +45,7 @@ struct ReplayTimeline: Sendable {
             guard !samples.isEmpty else { return 0 }
             return times[Self.lastIndex(in: samples.count) { samples[$0].timestamp <= timestamp }]
         }
-        let hand = HandTrack.displacements(samples: samples, maximumGap: manifest.detection.maximumSampleGap) {
+        let hand = HandTrack.displacements(samples: samples, camera: manifest.camera ?? [], maximumGap: manifest.detection.maximumSampleGap) {
             CoordinateMapper(calibration: manifest.calibration, geometry: manifest.geometry,
                              headingYaw: manifest.headingYaw(at: $0))
         }

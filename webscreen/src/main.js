@@ -72,6 +72,26 @@ function setText(id, text) {
   if (text !== null && element.textContent !== text) element.textContent = text;
 }
 
+function showLesson(lesson) {
+  $('lesson').hidden = !lesson;
+  if (!lesson) return;
+  setText('lessonTitle', lesson.isFinished ? 'Lesson complete' : lesson.title);
+  setText('lessonCount', lesson.isFinished ? '✓' : `${lesson.count}/${lesson.needed}`);
+  $('lessonProgress').max = lesson.needed;
+  $('lessonProgress').value = lesson.isFinished ? lesson.needed : lesson.count;
+  setText('lessonText', lesson.instruction);
+  const checks = lesson.checks.map((check) => `${check.error <= 1}${check.title}`).join();
+  if (checks !== $('lessonChecks').dataset.key) {
+    $('lessonChecks').dataset.key = checks;
+    $('lessonChecks').replaceChildren(...lesson.checks.map((check) => {
+      const item = document.createElement('li');
+      item.textContent = check.title;
+      item.className = check.error <= 1 ? 'ok' : '';
+      return item;
+    }));
+  }
+}
+
 function updateLabels(now) {
   const { state } = receiver;
   const stale = !connected || receiver.isStale(now);
@@ -83,13 +103,26 @@ function updateLabels(now) {
     return;
   }
   const clock = receiver.clock(now), shot = receiver.visibleShot;
+  const { lesson, rally } = state;
+  $('score').parentElement.hidden = Boolean(lesson || rally);
   $('score').textContent = `${state.ballsIn}/${state.balls}`;
+  showLesson(lesson);
+  $('rally').hidden = !rally;
+  $('divider').hidden = !rally;
+  for (const button of document.querySelectorAll('[data-view]')) button.hidden = Boolean(rally);
+  if (rally) {
+    $('points1').textContent = rally.score.host;
+    $('points2').textContent = rally.score.guest;
+    const wide = innerWidth >= innerHeight;
+    Object.assign($('divider').style, wide ? { left: '50%', top: 0, width: '6px', height: '100%', marginLeft: '-3px', marginTop: 0 }
+      : { top: '50%', left: 0, height: '6px', width: '100%', marginTop: '-3px', marginLeft: 0 });
+  }
   setText('count', state.countdown ? String(state.countdown) : null);
   setText('hint', state.hint);
   $('beats').hidden = !state.beats;
   state.beats?.forEach((due, i) => $('beats').children[i]?.classList.toggle('on', clock >= due && clock < due + 0.5));
 
-  const decided = shot && receiver.drawTime(now) >= decidedTime(shot);
+  const decided = shot && !rally && receiver.drawTime(now) >= decidedTime(shot);
   if (decided) {
     setText('result', shot.title);
     $('result').style.color = shot.outcome === 'good' ? 'var(--good)' : 'var(--bad)';

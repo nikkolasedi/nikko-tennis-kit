@@ -16,6 +16,16 @@ struct BallAssist: Codable, Equatable, Sendable {
     /// Pulls ordinary launch angles towards one that clears the net and lands deep. Steep
     /// shots, up or down, are left alone.
     var lift: Bool
+    /// Nil means `deep`.
+    var aim: Aim?
+    /// Power for hits with the other side of the strings. Nil means the same.
+    var backhandPower: Double?
+
+    enum Aim: String, Codable, Sendable {
+        case deep, overNet
+        /// Keeps the ball playable for two: not too fast, not too slow and inside the court.
+        case rally
+    }
 
     static let real = BallAssist(power: 1, lift: false)
     static let powerRange: ClosedRange<Double> = 1...8
@@ -23,6 +33,10 @@ struct BallAssist: Codable, Equatable, Sendable {
     static let keptAngleError = 0.35
     /// Racket head speed of a relaxed rally forehand, m/s (about 60 km/h).
     static let rallySpeed = 17.0
+    /// Ball speeds in a rally, m/s.
+    static let rallySpeeds: ClosedRange<Double> = 13...19
+    /// Helped balls pass the net with at least this much room, m.
+    static let clearance = 0.25
     static let maximumRacketSpeed = 45.0
     /// Launch angles that get full help, and where it has faded to nothing.
     static let fullHelp: ClosedRange<Double> = (-15.0).radians...(30.0).radians
@@ -39,31 +53,64 @@ struct BallAssist: Codable, Equatable, Sendable {
         return 1
     }
 
-    func racketVelocity(_ velocity: Vector3) -> Vector3 {
-        let boosted = velocity * power
+    /// - Parameter faceNormal: out of the screen's side, which faces the net in a backhand.
+    func racketVelocity(_ velocity: Vector3, faceNormal: Vector3) -> Vector3 {
+        let boosted = velocity * (faceNormal.z < 0 ? backhandPower ?? power : power)
         let speed = boosted.magnitude
         return speed > Self.maximumRacketSpeed ? boosted * (Self.maximumRacketSpeed / speed) : boosted
+    }
+
+    /// Left and right stay the player's choice within the court; height is worked out.
+    private func rallyVelocity(_ velocity: Vector3, from position: Vector3, spin: Vector3) -> Vector3 {
+        let speed = min(max(velocity.magnitude, Self.rallySpeeds.lowerBound), Self.rallySpeeds.upperBound)
+        let reach = position.z + 0.65 * Court.halfLength
+        let limit = 3.3
+        let sideways = min(max(velocity.x / -velocity.z, (-limit - position.x) / reach), (limit - position.x) / reach)
+        let level = Vector3(sideways, 0, -1).normalized ?? Vector3(0, 0, -1)
+        var best = (velocity: velocity, miss: Double.infinity)
+        for degrees in stride(from: 0.0, through: 45, by: 3) {
+            let angle = degrees.radians
+            let launch = level * (speed * cos(angle)) + .unitY * (speed * sin(angle))
+            let path = BallPath(position: position, velocity: launch, spin: spin, maximumBounces: 1, maximumTime: 4)
+            guard !path.hitNet, let landing = path.bounces.first?.position else { continue }
+            let miss = abs(landing.z + 0.65 * Court.halfLength) + max(0.4 - (path.netClearance ?? 0), 0) * 5
+            if miss < best.miss { best = (launch, miss) }
+        }
+        return best.velocity
     }
 
     func ballVelocity(_ velocity: Vector3, from position: Vector3, spin: Vector3) -> Vector3 {
         // Only for balls that go towards the net.
         guard lift, velocity.z < -1 else { return velocity }
+        if aim == .rally { return rallyVelocity(velocity, from: position, spin: spin) }
         let speed = velocity.magnitude
         let own = asin(min(max(velocity.y / speed, -1), 1))
-        let help = Self.help(launchAngle: own) * (1 - Self.keptAngleError)
+        let help = Self.help(launchAngle: own)
         guard help > 0 else { return velocity }
         let level = Vector3(velocity.x, 0, velocity.z).normalized ?? Vector3(0, 0, -1)
         func launch(_ angle: Double) -> Vector3 { level * (speed * cos(angle)) + .unitY * (speed * sin(angle)) }
-        let target = -0.7 * Court.halfLength
-        var best = (angle: 0.0, miss: Double.infinity)
-        for degrees in stride(from: 0.0, through: 45, by: 3) {
+
+        let options = stride(from: -3.0, through: 48, by: 3).compactMap { degrees -> (angle: Double, depth: Double)? in
             let path = BallPath(position: position, velocity: launch(degrees.radians), spin: spin, maximumBounces: 1, maximumTime: 4)
-            guard let landing = path.bounces.first?.position else { continue }
-            let miss = abs(landing.z - target) + (path.hitNet ? 20 : 0)
-            // Flat first: take a higher arc only when it is clearly better.
-            if miss < best.miss - 0.3 { best = (degrees.radians, miss) }
+            guard !path.hitNet, (path.netClearance ?? -1) >= Self.clearance, let landing = path.bounces.first else { return nil }
+            return (degrees.radians, landing.position.z)
         }
-        return launch(own + (best.angle - own) * help)
+        // Too slow to get over at any angle: that is the player's to change.
+        guard let lowest = options.first else { return velocity }
+        let ideal: Double
+        switch aim ?? .deep {
+        case .deep, .rally:
+            // Flat first: take a higher arc only when it is clearly better.
+            let target = -0.7 * Court.halfLength
+            ideal = options.dropFirst().reduce(lowest) { abs($1.depth - target) < abs($0.depth - target) - 0.3 ? $1 : $0 }.angle
+        case .overNet:
+            // Just over, so that the speed alone decides how far the ball goes.
+            ideal = lowest.angle
+        }
+        let blended = own + (ideal - own) * help * (1 - Self.keptAngleError)
+        // With full help the ball does clear the net.
+        let floor = own + (lowest.angle - own) * help
+        return launch(max(blended, floor))
     }
 }
 
@@ -114,7 +161,7 @@ struct Shot: Codable, Equatable, Identifiable, Sendable {
     var peakHeight: Double?
 
     init(mode: HitMode, handedness: Handedness, contact: RacketMoment, timingOffset: Double?, clipped: Bool,
-         assist: BallAssist) {
+         assist: BallAssist, ballAt: Vector3? = nil) {
         self.mode = mode
         self.handedness = handedness
         self.contact = contact
@@ -122,12 +169,14 @@ struct Shot: Codable, Equatable, Identifiable, Sendable {
         self.assist = assist
         sensorMayHaveClipped = clipped
         let ball = BallPhysics.hit(ballVelocity: .zero, ballSpin: .zero,
-                                   racketVelocity: assist.racketVelocity(contact.headVelocity),
+                                   racketVelocity: assist.racketVelocity(contact.headVelocity, faceNormal: contact.faceNormal),
                                    faceNormal: contact.faceNormal)
-        ballPosition = contact.headPosition
+        ballPosition = ballAt ?? contact.headPosition
         // Drift can put the hand underground; the ball can't start there.
         ballPosition.y = min(max(ballPosition.y, 0.3), 3)
         ballSpin = ball.spin
+        // Too much spin would make the bounce unplayable for the other player.
+        if assist.aim == .rally, ball.spin.magnitude > 150 { ballSpin = ball.spin * (150 / ball.spin.magnitude) }
         ballVelocity = assist.ballVelocity(ball.velocity, from: ballPosition, spin: ball.spin)
         let path = BallPath(position: ballPosition, velocity: ballVelocity, spin: ballSpin)
         outcome = path.outcome
@@ -138,6 +187,12 @@ struct Shot: Codable, Equatable, Identifiable, Sendable {
     }
 
     var flight: BallPath { BallPath(position: ballPosition, velocity: ballVelocity, spin: ballSpin) }
+
+    /// A real hit that left more than 75° beside the net's direction.
+    var wentAstray: Bool {
+        let level = (ballVelocity.x * ballVelocity.x + ballVelocity.z * ballVelocity.z).squareRoot()
+        return level > 3 && -ballVelocity.z < level * cos((75.0).radians)
+    }
 
     /// m/s
     var ballSpeed: Double { ballVelocity.magnitude }

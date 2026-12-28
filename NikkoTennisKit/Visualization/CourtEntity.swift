@@ -45,6 +45,22 @@ enum CourtEntity {
         }
     }
 
+    /// Highlighted area where the ball should land.
+    static func target(_ target: CourtTarget) -> Entity {
+        let root = Entity()
+        let w = target.halfWidth, d = target.halfDepth
+        for side in [-1.0, 1.0] {
+            box(root, size: Vector3(2 * w, 0.02, 0.12), at: Vector3(target.x, 0.02, target.z + side * d), SceneColor.gold)
+            box(root, size: Vector3(0.12, 0.02, 2 * d), at: Vector3(target.x + side * w, 0.02, target.z), SceneColor.gold)
+        }
+        var fill = UnlitMaterial(color: SceneColor.gold)
+        fill.blending = .transparent(opacity: 0.28)
+        let area = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(Vector3(2 * w, 0.01, 2 * d))), materials: [fill])
+        area.position = SIMD3<Float>(Vector3(target.x, 0.014, target.z))
+        root.addChild(area)
+        return root
+    }
+
     /// Flat round marker lying on the ground.
     static func disc(radius: Double, color: UIColor) -> Entity {
         let root = Entity()

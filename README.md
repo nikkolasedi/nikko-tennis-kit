@@ -17,6 +17,18 @@ You need Xcode 16 or later and an iPhone with iOS 17 or later.
 
 The simulator has no motion sensors. The app says so there and never invents values.
 
+## Playing
+
+- **Start:** after the countdown, point the racket at the net and hold still. Two pulses
+  confirm the direction.
+- **Timing:** Easy finds your best moment near the last beep, Normal allows about 0.15 s,
+  Exact takes the racket as it is on the beep or press.
+- **Steps:** follows you along the baseline with the rear camera. The cradle must leave the
+  camera free. Only positions are stored, never pictures.
+- **Lessons:** forehand in four steps, distance, direction, topspin and backspin.
+- **Two players:** Home > Two players on both iPhones. One starts, the other joins with the
+  code. A shared screen shows both sides.
+
 ## Second screen
 
 In Train, tap **Screen** and turn it on. iOS asks once for access to the local network.

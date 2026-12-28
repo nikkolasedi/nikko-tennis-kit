@@ -51,6 +51,17 @@ struct CoordinateMapper: Sendable {
         return RacketPose(orientation: orientation, headCenter: head)
     }
 
+    /// Most the racket may point up or down while aiming at the net, radians.
+    static let maximumAimElevation = (35.0).radians
+
+    /// Heading when the racket points at the net like a finger. Nil if it points too far up
+    /// or down to show a direction. Unlike `headingYaw` this can't mistake one pose for another.
+    static func aimYaw(attitude: Quaternion, calibration: CalibrationProfile) -> Double? {
+        let tip = (attitude * calibration.deviceToRacket.inverse).act(.unitY)
+        guard abs(tip.z) < sin(maximumAimElevation) else { return nil }
+        return .pi / 2 - atan2(tip.y, tip.x)
+    }
+
     /// Heading that makes the direction the racket faces now count as "forward".
     ///
     /// With the racket upright and the screen towards the player, forward is the back of

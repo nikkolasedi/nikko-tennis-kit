@@ -32,6 +32,11 @@ final class ScreenClient {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var target: (racket: Racket, code: String)?
 
+    /// Set for a second racket: messages go here instead of to the screen.
+    @ObservationIgnored var onPlayerMessage: ((Data) -> Void)?
+
+    func send(_ data: Data, canSkip: Bool = false) { connection?.send(data, canSkip: canSkip) }
+
     var now: Double { ProcessInfo.processInfo.systemUptime }
 
     func search() {
@@ -97,8 +102,9 @@ final class ScreenClient {
         let new = ScreenConnection(NWConnection(to: target.racket.endpoint, using: parameters), isWebSocket: false)
         connection = new
         receiver = ScreenReceiver()
+        let isPlayer = onPlayerMessage != nil
         new.onReady = { [weak new] in
-            if let hello = try? JSONEncoder().encode(ScreenHello(code: target.code)) { new?.send(hello) }
+            if let hello = try? JSONEncoder().encode(ScreenHello(code: target.code, isPlayer: isPlayer)) { new?.send(hello) }
         }
         new.onMessage = { [weak self] data in
             guard let self else { return }
@@ -107,6 +113,9 @@ final class ScreenClient {
             if self.receiver.wasDenied {
                 self.disconnect()
                 self.state = .wrongCode
+            } else if let onPlayerMessage = self.onPlayerMessage {
+                self.state = .connected
+                onPlayerMessage(data)
             } else if self.receiver.state != nil {
                 self.state = .connected
             }
@@ -137,7 +146,7 @@ final class ScreenClient {
     }
 
     private func refresh() {
-        if state == .connected, receiver.isStale(now: now) {
+        if onPlayerMessage == nil, state == .connected, receiver.isStale(now: now) {
             // The racket phone may be asleep or out of reach without saying goodbye.
             connection?.close()
         }

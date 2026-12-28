@@ -55,7 +55,7 @@ struct ReplayView: View {
             .frame(maxHeight: .infinity)
 
             Picker("Viewpoint", selection: $viewpoint) {
-                ForEach(Viewpoint.allCases) { Text($0.title).tag($0) }
+                ForEach(Viewpoint.choices) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
 
