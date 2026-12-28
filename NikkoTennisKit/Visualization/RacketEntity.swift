@@ -70,7 +70,7 @@ enum RacketEntity {
         return root
     }
 
-    private static func add(_ parent: Entity, _ tubes: [TubeMesh?], _ material: RealityKit.Material) {
+    static func add(_ parent: Entity, _ tubes: [TubeMesh?], _ material: RealityKit.Material) {
         let descriptors = tubes.compactMap { $0 }.map { tube in
             var descriptor = MeshDescriptor()
             descriptor.positions = MeshBuffers.Positions(tube.positions)

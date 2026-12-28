@@ -12,6 +12,7 @@ struct LiveTrainingView: View {
             VStack(spacing: 12) {
                 scene
                 notices
+                if training.state == .idle { modePicker }
                 metrics
                 controls
             }
@@ -36,8 +37,12 @@ struct LiveTrainingView: View {
 
     private var scene: some View {
         ZStack {
-            RacketSceneView(geometry: model.preferences.value.geometry, viewpoint: viewpoint, showsAxes: showsAxes) { _ in
-                training.sceneFrame()
+            CourtSceneView(geometry: model.preferences.value.geometry, viewpoint: viewpoint, showsAxes: showsAxes) { _ in
+                training.courtFrame()
+            }
+            if training.hitMode == .volumeButton {
+                VolumeViewHost(service: training.volumeButtons).frame(width: 1, height: 1).opacity(0.01)
+                    .accessibilityHidden(true)
             }
             if case .countdown(let seconds) = training.state {
                 VStack(spacing: 8) {
@@ -51,10 +56,30 @@ struct LiveTrainingView: View {
             }
         }
         .overlay(alignment: .topLeading) { recordingStatus.padding(10) }
-        .overlay(alignment: .topTrailing) { OriginBadge(origin: .estimated).padding(10) }
+        .overlay(alignment: .topTrailing) {
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(spacing: 4) { Text("Racket").font(.caption2); OriginBadge(origin: .estimated) }
+                HStack(spacing: 4) { Text("Ball").font(.caption2); OriginBadge(origin: .simulated) }
+            }
+            .foregroundStyle(Theme.text)
+            .padding(10)
+        }
+        .overlay(alignment: .bottom) { result.padding(10) }
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .frame(maxHeight: .infinity)
-        .accessibilityLabel("Virtual racket, estimated from the phone's orientation")
+        .accessibilityLabel("Tennis court with your racket, estimated from the phone, and a simulated ball")
+    }
+
+    @ViewBuilder private var result: some View {
+        if training.isSessionActive {
+            if training.snapshot.lastBallMissed {
+                Text("Missed: no swing at the beat").font(.callout.weight(.semibold)).foregroundStyle(Theme.warning)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(Theme.background.opacity(0.8), in: Capsule())
+            } else if !training.ballIsComing, let shot = training.decidedShot {
+                ShotBadge(shot: shot)
+            }
+        }
     }
 
     private var recordingStatus: some View {
@@ -88,6 +113,27 @@ struct LiveTrainingView: View {
         }
     }
 
+    @ViewBuilder private var modePicker: some View {
+        @Bindable var preferences = model.preferences
+        VStack(spacing: 6) {
+            Picker("Hit", selection: $preferences.value.hitMode) {
+                Text("Rhythm").tag(HitMode.automatic)
+                Text("Volume button").tag(HitMode.volumeButton)
+                Text("No ball").tag(HitMode.off)
+            }
+            .pickerStyle(.segmented)
+            Text(modeHint).font(.caption).foregroundStyle(Theme.secondaryText).multilineTextAlignment(.center)
+        }
+    }
+
+    private var modeHint: String {
+        switch model.preferences.value.hitMode {
+        case .automatic: return "Hold still and a ball comes. Swing to hit on the third beep."
+        case .volumeButton: return "Hold still, swing, and press a volume button at the hit."
+        case .off: return "Records swings without a ball."
+        }
+    }
+
     @ViewBuilder private var notices: some View {
         if !training.sensorsAvailable {
             NoticeBanner(text: "Motion sensors aren't available on this device. Run the app on a real iPhone.", color: Theme.error)
@@ -113,11 +159,23 @@ struct LiveTrainingView: View {
             HStack(spacing: 8) {
                 MetricTile(title: "Angular speed", value: live.map { Format.angularSpeed($0.angularSpeed) } ?? "–", unit: "°/s")
                 MetricTile(title: "Acceleration", value: live.map { Format.acceleration($0.accelerationMagnitude) } ?? "–", unit: "g")
-            }
-            HStack(spacing: 8) {
                 MetricTile(title: "Swings", value: "\(training.snapshot.swings.filter(\.isComplete).count)")
+            }
+            if training.hitMode == .off {
                 MetricTile(title: "Phase (estimated)",
                            value: training.state == .recording ? training.snapshot.phase.title : "–")
+            } else if training.isSessionActive {
+                let shots = training.snapshot.shots
+                let shot = training.decidedShot
+                HStack(spacing: 8) {
+                    MetricTile(title: "Balls in", value: "\(shots.filter { $0.outcome == .good }.count)/\(shots.count)")
+                    MetricTile(title: "Racket head (est.)", value: shot.map { Format.kilometresPerHour($0.contact.headVelocity.magnitude) } ?? "–", unit: "km/h")
+                    if training.hitMode == .automatic {
+                        MetricTile(title: "Timing", value: shot?.timingOffset.map(Format.timing) ?? "–")
+                    } else {
+                        MetricTile(title: "Over the net", value: shot?.netClearance.map(Format.centimetres) ?? "–", unit: "cm")
+                    }
+                }
             }
         }
     }

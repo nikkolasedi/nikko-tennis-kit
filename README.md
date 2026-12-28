@@ -2,7 +2,7 @@
 
 A native iPhone app that turns the phone, mounted on a tennis grip, into a swing trainer.
 It records real motion sensor data, detects swings, and shows and replays them on a
-virtual 3D racket. It works offline and needs no other electronics.
+virtual 3D racket. A simulated ball flies off the racket over a full-size 3D court. It works offline and needs no other electronics.
 
 ## Run it on your iPhone
 

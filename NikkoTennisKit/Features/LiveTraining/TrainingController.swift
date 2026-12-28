@@ -37,24 +37,40 @@ final class TrainingController {
     var sensorsAvailable: Bool { motion.isAvailable }
     var hapticsActive: Bool { haptics.isSupported && preferences.value.hapticsEnabled }
     var isSessionActive: Bool { state != .idle }
+    var hitMode: HitMode { session?.manifest.hitMode ?? preferences.value.hitMode }
+
+    /// A new ball is on its way, so the last result is out of date.
+    var ballIsComing: Bool { snapshot.ball.map { $0.outgoing == nil } ?? false }
+
+    /// The latest hit, once its ball has come down or hit the net.
+    var decidedShot: Shot? {
+        guard let shot = snapshot.shots.last else { return nil }
+        guard let ball = snapshot.ball, ball.outgoing != nil, let now = snapshot.latest?.timestamp else { return shot }
+        return shot.outcome == .net ? (now > ball.hitTime + 0.8 ? shot : nil) : (ball.landing(at: now) != nil ? shot : nil)
+    }
 
     @ObservationIgnored private let motion: MotionService
     @ObservationIgnored private let preferences: PreferencesStore
     @ObservationIgnored private let haptics: HapticService
     @ObservationIgnored private let store: SessionStore
+    @ObservationIgnored private let sound: SoundService
+    @ObservationIgnored let volumeButtons = VolumeButtonService()
     @ObservationIgnored private let relay = PipelineRelay()
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var countdownTask: Task<Void, Never>?
     @ObservationIgnored private var session: (record: SessionRecord, manifest: SessionManifest)?
     @ObservationIgnored private var isVisible = false
     @ObservationIgnored private var announcedSwings = 0
+    @ObservationIgnored private var savedShots = 0
     @ObservationIgnored private var lastSample: (timestamp: TimeInterval, seen: Date)?
 
-    init(motion: MotionService, preferences: PreferencesStore, haptics: HapticService, store: SessionStore) {
+    init(motion: MotionService, preferences: PreferencesStore, haptics: HapticService, store: SessionStore,
+         sound: SoundService) {
         self.motion = motion
         self.preferences = preferences
         self.haptics = haptics
         self.store = store
+        self.sound = sound
     }
 
     // MARK: Screen lifecycle
@@ -104,6 +120,7 @@ final class TrainingController {
         notice = nil
         countDown { [weak self] in
             guard let self else { return }
+            startFeedback()
             relay.target?.startRecording()
             state = .recording
             haptics.play(.trainingStarted)
@@ -119,6 +136,7 @@ final class TrainingController {
             return
         }
         relay.target?.stopRecording()
+        stopFeedback()
         state = .paused
         refresh()
         save(status: .recording)
@@ -132,6 +150,7 @@ final class TrainingController {
             return
         }
         relay.target?.stopRecording()
+        stopFeedback()
         refresh()
         if snapshot.statistics.sampleCount == 0 {
             notice = "No sensor data arrived, so there was nothing to save."
@@ -149,9 +168,53 @@ final class TrainingController {
     func recenter() { relay.target?.recenter() }
 
     /// Read by the 3D view before each frame.
-    func sceneFrame() -> SceneFrame {
-        guard sensorError == nil, let live = relay.target?.snapshot() else { return SceneFrame() }
-        return SceneFrame(pose: live.pose, trail: live.trail)
+    func courtFrame() -> CourtFrame {
+        guard sensorError == nil, let live = relay.target?.snapshot(), let now = live.latest?.timestamp else {
+            return CourtFrame()
+        }
+        return CourtFrame(pose: live.pose, displacement: live.handDisplacement, trail: live.trail,
+                          handedness: preferences.value.handedness, ball: live.ball, time: now)
+    }
+
+    // MARK: Hits
+
+    private func startFeedback() {
+        guard hitMode != .off else { return }
+        haptics.prepare()
+        do {
+            try sound.prepare()
+        } catch {
+            notice = "Sound couldn't be started. \(error.localizedDescription)"
+        }
+        if hitMode == .volumeButton { volumeButtons.start { [weak self] in self?.volumePressed() } }
+    }
+
+    private func stopFeedback() {
+        volumeButtons.stop()
+        sound.shutdown()
+    }
+
+    private func volumePressed() {
+        guard state == .recording else { return }
+        relay.target?.registerPress()
+        // Feel the hit now; which way the ball goes is known a few hundredths later.
+        haptics.play(.ballHit)
+        sound.playHit()
+    }
+
+    private func handle(_ cue: ShotCue) {
+        guard state == .recording else { return }
+        switch cue {
+        case .feedStarted(let beats):
+            sound.playBeats(beats)
+        case .hit(let shot):
+            guard shot.mode == .automatic else { return }
+            sound.cancelBeats()
+            haptics.play(.ballHit)
+            sound.playHit()
+        case .missed:
+            break
+        }
     }
 
     // MARK: Session
@@ -181,18 +244,24 @@ final class TrainingController {
     private func beginSession() {
         let settings = preferences.value
         let info = Bundle.main.infoDictionary
-        let manifest = SessionManifest(
+        var manifest = SessionManifest(
             id: UUID(), startedAt: Date(), deviceModel: Self.deviceModel,
             systemVersion: UIDevice.current.systemVersion,
             appVersion: info?["CFBundleShortVersionString"] as? String ?? "unknown",
             requestedRate: settings.samplingRate, calibration: settings.activeCalibration,
             geometry: settings.geometry, detection: settings.detection)
+        manifest.hitMode = settings.hitMode
         do {
             let (record, writer) = try store.create(manifest)
             let pipeline = TrainingPipeline(calibration: manifest.calibration, geometry: manifest.geometry,
-                                            detection: manifest.detection, sink: writer)
+                                            detection: manifest.detection, sink: writer,
+                                            hitMode: settings.hitMode) { [weak self] cue in
+                Task { @MainActor [weak self] in self?.handle(cue) }
+            }
             session = (record, manifest)
             announcedSwings = 0
+            savedShots = 0
+            startFeedback()
             pipeline.startRecording()
             relay.target = pipeline
             state = .recording
@@ -213,6 +282,7 @@ final class TrainingController {
         manifest.swings = result.swings
         manifest.statistics = result.statistics
         manifest.headings = pipeline.headingReferences
+        manifest.shots = result.shots
         session?.manifest = manifest
         do {
             try store.update(current.record, manifest: manifest, status: status)
@@ -271,8 +341,13 @@ final class TrainingController {
         guard let pipeline = relay.target else { return }
         snapshot = pipeline.snapshot()
         let complete = snapshot.swings.filter(\.isComplete).count
-        if state == .recording, complete > announcedSwings { haptics.play(.swingCompleted) }
+        if state == .recording, hitMode == .off, complete > announcedSwings { haptics.play(.swingCompleted) }
         announcedSwings = complete
+        // Shots can't be rebuilt from the samples, so keep them safe right away.
+        if state == .recording, snapshot.shots.count > savedShots {
+            savedShots = snapshot.shots.count
+            save(status: .recording)
+        }
     }
 
     /// Reports silence from the sensors instead of leaving old values on screen.

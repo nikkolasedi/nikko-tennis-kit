@@ -38,12 +38,19 @@ struct ReplayView: View {
 
     private var player: some View {
         VStack(spacing: 12) {
-            RacketSceneView(geometry: controller.geometry, viewpoint: viewpoint, showsAxes: showsAxes,
+            CourtSceneView(geometry: controller.geometry, viewpoint: viewpoint, showsAxes: showsAxes,
                             path: controller.path, pathID: controller.pathID) { elapsed in
-                controller.sceneFrame(elapsed: elapsed)
+                controller.courtFrame(elapsed: elapsed)
             }
             .overlay { if controller.isLoading { ProgressView() } }
-            .overlay(alignment: .topTrailing) { OriginBadge(origin: .estimated).padding(10) }
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 4) {
+                    OriginBadge(origin: .estimated)
+                    if controller.timeline?.shots.isEmpty == false { OriginBadge(origin: .simulated) }
+                }
+                .padding(10)
+            }
+            .overlay(alignment: .bottom) { if let shot = controller.currentShot { ShotBadge(shot: shot).padding(10) } }
             .clipShape(RoundedRectangle(cornerRadius: 18))
             .frame(maxHeight: .infinity)
 
@@ -71,23 +78,36 @@ struct ReplayView: View {
 
     @ViewBuilder private var swings: some View {
         let markers = controller.timeline?.markers ?? []
-        if markers.isEmpty {
+        let shots = controller.timeline?.shots ?? []
+        if !shots.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(shots.indices), id: \.self) { index in
+                        chip("Shot \(index + 1) · \(shots[index].shot.outcome.title)",
+                             isShown: shots[index].shot.id == controller.pathID) { controller.selectShot(index) }
+                    }
+                }
+            }
+        } else if markers.isEmpty {
             Text(controller.isLoading ? " " : "No swings were detected in this session.")
                 .font(.footnote).foregroundStyle(Theme.secondaryText)
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(markers) { marker in
-                        let isShown = marker.id == controller.pathID
-                        Button("Swing \(marker.number)") { controller.select(marker) }
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(isShown ? Theme.background : Theme.text)
-                            .padding(.horizontal, 14).padding(.vertical, 10)
-                            .background(isShown ? Theme.accent : Theme.secondarySurface, in: Capsule())
+                        chip("Swing \(marker.number)", isShown: marker.id == controller.pathID) { controller.select(marker) }
                     }
                 }
             }
         }
+    }
+
+    private func chip(_ title: String, isShown: Bool, action: @escaping @MainActor () -> Void) -> some View {
+        Button(title) { action() }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(isShown ? Theme.background : Theme.text)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(isShown ? Theme.accent : Theme.secondarySurface, in: Capsule())
     }
 
     private var timeline: some View {

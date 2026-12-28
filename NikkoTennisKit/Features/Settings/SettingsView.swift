@@ -30,8 +30,12 @@ struct SettingsView: View {
                         LabeledContent("Racket length", value: String(format: "%.1f cm", preferences.value.racketLength * 100))
                         Slider(value: $preferences.value.racketLength, in: RacketGeometry.lengthRange, step: 0.005)
                     }
+                    VStack(alignment: .leading) {
+                        LabeledContent("Hand to phone", value: "\(Format.centimetres(preferences.value.phoneOffset)) cm")
+                        Slider(value: $preferences.value.phoneOffset, in: RacketGeometry.phoneOffsetRange, step: 0.01)
+                    }
                 } header: { Text("Virtual racket") } footer: {
-                    Text("A standard adult racket is 68.5 cm. The length changes the estimated path of the racket head.")
+                    Text("A standard adult racket is 68.5 cm. For the phone distance, measure from the middle of your hand to the middle of the phone: it separates turning the racket from moving your hand.")
                 }
                 .disabled(locked)
 
@@ -50,6 +54,7 @@ struct SettingsView: View {
                 .disabled(locked)
 
                 Section {
+                    Toggle("Beeps and hit sound", isOn: $preferences.value.soundEnabled)
                     if model.haptics.isSupported {
                         Toggle("Haptic cues", isOn: $preferences.value.hapticsEnabled)
                         VStack(alignment: .leading) {
@@ -60,10 +65,10 @@ struct SettingsView: View {
                             ForEach(HapticCue.allCases) { cue in Button(cue.title) { model.haptics.play(cue) } }
                         }
                     } else {
-                        Text("Not available on this device").foregroundStyle(Theme.secondaryText)
+                        Text("Haptics aren't available on this device").foregroundStyle(Theme.secondaryText)
                     }
-                } header: { Text("Haptics") } footer: {
-                    Text("Cues are signals only. They don't imitate hitting a ball.")
+                } header: { Text("Sound and haptics") } footer: {
+                    Text("The ball hit always uses full strength. A phone can only give a sharp tap, much weaker than a real hit.")
                 }
 
                 Section("Data") {

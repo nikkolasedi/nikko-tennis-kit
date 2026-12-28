@@ -5,6 +5,7 @@ CoreMotionService (sensor queue)
       | MotionSample, never altered
 TrainingPipeline --> SampleFileWriter (.ntks file, raw samples)
       |-- CoordinateMapper --> RacketPose --> RacketSceneView (3D)
+      |-- TranslationTracker --> ShotEngine --> Shot (hit, ball flight, landing)
       |-- LowPassFilter --> SwingDetector --> SwingEvent + SwingMetrics
       `-- LiveSnapshot --> TrainingController --> screens
 ```
@@ -20,8 +21,8 @@ TrainingPipeline --> SampleFileWriter (.ntks file, raw samples)
 ## Measured, estimated, simulated
 
 - **Measured:** sensor samples and arithmetic on them.
-- **Estimated:** racket pose, head path, swing phases and contact zone. Marked in the app.
-- **Simulated:** nothing in this version. There is no virtual ball.
+- **Estimated:** racket pose, hand movement, head path and speed, swing phases and contact zone.
+- **Simulated:** the ball: feed, hit, flight, net, bounce and landing. Marked in the app.
 
 ## Coordinate systems
 
@@ -38,8 +39,15 @@ when recording starts or resumes. All rotations are quaternions.
 
 - **iOS 17** is the oldest version with both SwiftData and Observation. RealityKit is used
   through `ARView` in non-AR mode, because `RealityView` needs iOS 18.
-- **The hand stays fixed in space.** Position would need acceleration integrated twice,
-  which drifts by metres within seconds. Orientation is reliable, position is not.
+- **Hand movement is estimated per swing.** Acceleration is integrated twice, which drifts
+  quickly, so every still moment resets the speed and the hand returns to its home
+  position. Replay also uses the still moment after the swing and is more accurate than live.
+- **The hit is the moment of highest head speed towards the net**, near the beat or the
+  button press. Taking the exact press would be too random: a fast racket turns about 45°
+  in 0.04 s. The face angle is never corrected.
+- **Shots store the ball's launch, not its path.** The flight is recomputed, always the same.
+- **Volume buttons** are read from volume changes, because the official API only works with
+  the camera running. This is for testing; App Review guideline 2.5.9 probably rules it out.
 - **No magnetometer**, so nearby metal and magnets can't disturb the heading. The price is
   slow heading drift; "Set current direction as forward" corrects it.
 - **Raw samples in their own file**, 112 bytes each (about 40 MB per hour at 100 Hz),
@@ -57,6 +65,13 @@ when recording starts or resumes. All rotations are quaternions.
   detection of clipping is itself a rule of thumb.
 - "Estimated contact zone" is 0.03 s either side of peak angular speed. There is no ball,
   so contact can't be known.
+- Hand movement is off by roughly 10 to 40 cm per swing, more after fast swings or without
+  a still moment before. Walking isn't tracked. This is an expectation, not yet measured.
+- The ball assumes a centre hit, a hard court and an average racket. 1° of face angle moves
+  the landing by about 40 cm over the full court, so small calibration errors matter.
+- Strings, racket weight and the player's grip strength are not considered.
+- The heading drifts slowly; long sessions may need "Set current direction as forward".
+- Bluetooth headphones delay the beeps. Use the phone's speaker.
 - Two strokes less than 0.9 s apart count as one.
 - Calibration is only as good as the player's upright pose, typically a few degrees.
 - Handedness is stored with each session but does not change any calculation yet.
@@ -66,6 +81,7 @@ when recording starts or resumes. All rotations are quaternions.
 
 ## Next
 
-1. Tune detection with exported sessions from real swings.
-2. Measure real sensor limits, battery use and heating.
-3. Compare swings side by side.
+1. Tune detection, hand movement and hit timing with exported sessions from real swings.
+2. Backhand, then serve.
+3. Measure real sensor limits, battery use and heating.
+4. Compare swings side by side.

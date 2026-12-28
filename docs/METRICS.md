@@ -29,3 +29,19 @@ deviation divided by mean) of:
 
 `score = 100 * (1 - mean of the three)`, limited to 0...100. It describes repeatability,
 not quality: a bad swing repeated exactly scores 100.
+
+## Shots
+
+Racket values are estimated, ball values simulated. Court axes: origin on the ground below
+the middle of the net, x right, y up, z towards the player.
+
+| Value | Definition |
+| --- | --- |
+| Racket head speed | Phone speed from integrated acceleration, plus rotation rate times the distance from phone to head centre |
+| Hit moment | Highest head speed towards the net: within 0.25 s of the beat, or from 0.20 s before to 0.08 s after the button press |
+| Timing | Hit moment minus beat. Less than 30 ms counts as on time |
+| Ball speed | Off the strings, with a rebound factor of 0.40 and friction of 0.5 |
+| Flight | Gravity, drag (0.55) and lift from spin, in 0.005 s steps |
+| Bounce | Restitution 0.75, friction 0.6 |
+| In | First bounce inside the opponent's singles court, lines included |
+| Over the net | Gap between the ball and the top of the net where it crosses |

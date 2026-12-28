@@ -43,6 +43,12 @@ struct SessionDetailView: View {
             MetricTile(title: "Sampling rate", value: statistics.measuredRate.map { String(format: "%.1f", $0) } ?? "–", unit: "Hz")
             MetricTile(title: "Gaps in the data", value: "\(statistics.gapCount)")
         }
+        if let shots = manifest.shots, !shots.isEmpty {
+            MetricTile(title: "Simulated balls in", value: "\(shots.filter { $0.outcome == .good }.count) of \(shots.count)")
+            ForEach(Array(shots.enumerated()), id: \.element.id) { index, shot in
+                ShotCard(number: index + 1, shot: shot)
+            }
+        }
         consistency(manifest)
         ForEach(Array(manifest.swings.enumerated()), id: \.element.id) { index, swing in
             SwingCard(number: index + 1, swing: swing)

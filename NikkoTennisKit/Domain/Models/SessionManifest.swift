@@ -16,7 +16,7 @@ struct RecordingStatistics: Codable, Equatable, Sendable {
 
 /// Everything about a session except the raw samples.
 struct SessionManifest: Codable, Equatable, Sendable {
-    static let currentFormatVersion = 1
+    static let currentFormatVersion = 2
 
     var formatVersion = SessionManifest.currentFormatVersion
     var id: UUID
@@ -32,6 +32,9 @@ struct SessionManifest: Codable, Equatable, Sendable {
     var headings: [HeadingReference] = []
     var swings: [SwingEvent] = []
     var statistics = RecordingStatistics()
+    /// Since format 2; nil in older sessions.
+    var hitMode: HitMode?
+    var shots: [Shot]?
 
     var completeSwings: [SwingEvent] { swings.filter(\.isComplete) }
 
@@ -61,6 +64,8 @@ struct SessionExport: Codable, Sendable {
         "samples.gravity": Field(unit: "g, device axes", origin: .measured),
         "manifest.swings.metrics": Field(unit: "seconds, rad/s, g, radians", origin: .measured),
         "manifest.swings.phases": Field(unit: "seconds since device boot", origin: .estimated),
+        "manifest.shots.contact": Field(unit: "m, m/s, court axes (origin below net centre, x right, y up, z to player)", origin: .estimated),
+        "manifest.shots.ball": Field(unit: "m, m/s, rad/s, court axes; also landing, outcome, netClearance", origin: .simulated),
         "manifest.calibration.deviceToRacket": Field(unit: "unit quaternion", origin: .estimated)
     ]
 

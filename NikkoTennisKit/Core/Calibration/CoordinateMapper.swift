@@ -20,10 +20,33 @@ struct CoordinateMapper: Sendable {
         self.headingYaw = headingYaw
     }
 
+    /// Core Motion's reference frame to scene axes.
+    var referenceToScene: Quaternion { Self.playerToScene * Quaternion(axis: .unitZ, angle: headingYaw) }
+
+    /// From the hand to the phone, scene axes, m.
+    func phoneLever(attitude: Quaternion) -> Vector3 {
+        pose(attitude: attitude).orientation.act(Vector3(0, geometry.phoneOffset, 0))
+    }
+
+    /// User acceleration in scene axes, m/s².
+    func sceneAcceleration(_ sample: MotionSample) -> Vector3 {
+        referenceToScene.act(sample.attitude.act(sample.userAcceleration)) * BallPhysics.gravity
+    }
+
+    /// The racket head in court axes, from orientation, rotation rate and hand movement.
+    func moment(_ sample: MotionSample, tracker: TranslationTracker, home: Vector3) -> RacketMoment {
+        let pose = pose(attitude: sample.attitude)
+        let spin = referenceToScene.act(sample.attitude.act(sample.rotationRate))
+        let phoneToHead = pose.orientation.act(Vector3(0, geometry.handToHeadCenter - geometry.phoneOffset, 0))
+        return RacketMoment(timestamp: sample.timestamp,
+                            headPosition: home + tracker.displacement + pose.headCenter,
+                            headVelocity: tracker.phoneVelocity + spin.cross(phoneToHead),
+                            faceNormal: pose.orientation.act(.unitZ), isReliable: tracker.isReliable)
+    }
+
     func pose(attitude: Quaternion) -> RacketPose {
         let racketToReference = attitude * calibration.deviceToRacket.inverse
-        let heading = Quaternion(axis: .unitZ, angle: headingYaw)
-        let orientation = (Self.playerToScene * heading * racketToReference).normalized
+        let orientation = (referenceToScene * racketToReference).normalized
         let head = orientation.act(Vector3(0, geometry.handToHeadCenter, 0))
         return RacketPose(orientation: orientation, headCenter: head)
     }

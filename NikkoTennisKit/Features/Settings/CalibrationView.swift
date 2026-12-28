@@ -77,7 +77,7 @@ struct CalibrationView: View {
 
     private func review(_ profile: CalibrationProfile) -> some View {
         VStack(spacing: 16) {
-            RacketSceneView(geometry: controller.geometry, showsAxes: true) { _ in controller.sceneFrame() }
+            RacketSceneView(geometry: controller.geometry) { controller.currentPose() }
                 .clipShape(RoundedRectangle(cornerRadius: 18))
                 .overlay(alignment: .topTrailing) { OriginBadge(origin: .estimated).padding(10) }
             Text("Move the racket. Does the picture follow it?")

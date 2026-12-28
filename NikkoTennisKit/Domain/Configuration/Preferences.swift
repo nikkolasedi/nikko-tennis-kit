@@ -13,10 +13,32 @@ struct Preferences: Codable, Equatable, Sendable {
     /// rad/s
     var minimumPeakAngularSpeed = SwingDetectionConfiguration().minimumPeakAngularSpeed
     var calibration: CalibrationProfile?
+    var hitMode: HitMode = .automatic
+    var soundEnabled = true
+    var phoneOffset = RacketGeometry().phoneOffset
+
+    init() {}
+
+    /// Settings saved by an older version keep their values; new ones get defaults.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Preferences()
+        handedness = try c.decodeIfPresent(Handedness.self, forKey: .handedness) ?? d.handedness
+        racketLength = try c.decodeIfPresent(Double.self, forKey: .racketLength) ?? d.racketLength
+        samplingRate = try c.decodeIfPresent(Double.self, forKey: .samplingRate) ?? d.samplingRate
+        hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? d.hapticsEnabled
+        hapticIntensity = try c.decodeIfPresent(Double.self, forKey: .hapticIntensity) ?? d.hapticIntensity
+        minimumPeakAngularSpeed = try c.decodeIfPresent(Double.self, forKey: .minimumPeakAngularSpeed) ?? d.minimumPeakAngularSpeed
+        calibration = try c.decodeIfPresent(CalibrationProfile.self, forKey: .calibration)
+        hitMode = try c.decodeIfPresent(HitMode.self, forKey: .hitMode) ?? d.hitMode
+        soundEnabled = try c.decodeIfPresent(Bool.self, forKey: .soundEnabled) ?? d.soundEnabled
+        phoneOffset = try c.decodeIfPresent(Double.self, forKey: .phoneOffset) ?? d.phoneOffset
+    }
 
     var geometry: RacketGeometry {
         var geometry = RacketGeometry()
         geometry.length = racketLength
+        geometry.phoneOffset = phoneOffset
         return geometry
     }
 

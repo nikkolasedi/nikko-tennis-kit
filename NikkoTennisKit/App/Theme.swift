@@ -26,6 +26,13 @@ enum Format {
     static func angle(_ radians: Double) -> String { "\(Int(radians.degrees.rounded()))°" }
     static func acceleration(_ g: Double) -> String { String(format: "%.1f", g) }
     static func seconds(_ value: Double) -> String { String(format: "%.2f s", value) }
+    static func kilometresPerHour(_ metresPerSecond: Double) -> String { "\(Int((metresPerSecond * 3.6).rounded()))" }
+    static func centimetres(_ metres: Double) -> String { "\(Int((metres * 100).rounded()))" }
+    /// Offset from the beat in thousandths of a second.
+    static func timing(_ seconds: Double) -> String {
+        let ms = Int((abs(seconds) * 1000).rounded())
+        return ms < 30 ? "On time" : "\(ms) ms \(seconds < 0 ? "early" : "late")"
+    }
     static func clock(_ seconds: Double) -> String {
         let total = Int(seconds)
         return String(format: "%d:%02d", total / 60, total % 60)

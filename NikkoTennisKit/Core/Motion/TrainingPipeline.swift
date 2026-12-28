@@ -5,12 +5,17 @@ struct LiveSnapshot: Sendable {
     /// Nil until the first sensor reading arrives. Never filled with made-up values.
     var latest: MotionSample?
     var pose: RacketPose?
-    /// Recent ESTIMATED head positions, oldest first.
+    /// Recent ESTIMATED head positions relative to the hand's home, oldest first.
     var trail: [Vector3] = []
     var phase: SwingPhase = .ready
     var swings: [SwingEvent] = []
     var statistics = RecordingStatistics()
     var isRecording = false
+    /// ESTIMATED movement of the hand from its home position, m.
+    var handDisplacement = Vector3.zero
+    var shots: [Shot] = []
+    var lastBallMissed = false
+    var ball: BallAnimation?
     var storageError: String?
 }
 
@@ -23,6 +28,11 @@ final class TrainingPipeline: @unchecked Sendable {
     private let calibration: CalibrationProfile
     private let sink: SampleSink?
     private let trailDuration: Double
+    private let home: Vector3
+    private let onCue: (@Sendable (ShotCue) -> Void)?
+    private var tracker = TranslationTracker()
+    private var engine: ShotEngine
+    private var previous: (timestamp: TimeInterval, lever: Vector3)?
 
     private var mapper: CoordinateMapper
     private var clock: SampleClock
@@ -37,7 +47,13 @@ final class TrainingPipeline: @unchecked Sendable {
 
     init(calibration: CalibrationProfile, geometry: RacketGeometry,
          detection: SwingDetectionConfiguration = .init(), sink: SampleSink? = nil,
-         trailDuration: Double = 0.6) {
+         hitMode: HitMode = .off, trailDuration: Double = 0.6,
+         onCue: (@Sendable (ShotCue) -> Void)? = nil) {
+        self.onCue = onCue
+        home = Court.handHome(calibration.handedness)
+        engine = ShotEngine(mode: hitMode, handedness: calibration.handedness)
+        // Work out the feed now, not in the middle of the sensor stream.
+        if hitMode != .off { _ = BallFeed.forehand(calibration.handedness) }
         self.calibration = calibration
         self.sink = sink
         self.trailDuration = trailDuration
@@ -48,31 +64,48 @@ final class TrainingPipeline: @unchecked Sendable {
 
     /// Runs on the sensor queue.
     func ingest(_ sample: MotionSample) {
+        // Cues are sent after the lock is released, so a handler may call back in.
+        process(sample).forEach { onCue?($0) }
+    }
+
+    private func process(_ sample: MotionSample) -> [ShotCue] {
         lock.lock()
         defer { lock.unlock() }
         guard sample.isValid else {
             if state.isRecording { state.statistics.rejectedSampleCount += 1 }
-            return
+            return []
         }
         if needsHeading {
             mapper.headingYaw = CoordinateMapper.headingYaw(attitude: sample.attitude, calibration: calibration)
             headings.append(HeadingReference(timestamp: sample.timestamp, yaw: mapper.headingYaw))
             needsHeading = false
+            tracker = TranslationTracker()
+            previous = nil
             trail.removeAll() // Older points were drawn with the old heading.
         }
         let pose = mapper.pose(attitude: sample.attitude)
         state.latest = sample
         state.pose = pose
-        trail.append((sample.timestamp, pose.headCenter))
+        let lever = mapper.phoneLever(attitude: sample.attitude)
+        let elapsed = previous.map { sample.timestamp - $0.timestamp }
+        if elapsed.map({ $0 > 0 }) ?? true {
+            tracker.process(sample, dt: elapsed.flatMap { $0 <= clock.maximumGap ? $0 : nil },
+                            acceleration: mapper.sceneAcceleration(sample), lever: lever,
+                            previousLever: previous?.lever ?? lever)
+            previous = (sample.timestamp, lever)
+        }
+        state.handDisplacement = tracker.displacement
+        trail.append((sample.timestamp, pose.headCenter + tracker.displacement))
         trail.removeAll { sample.timestamp - $0.time > trailDuration || $0.time > sample.timestamp }
-        if state.isRecording { record(sample) }
+        guard state.isRecording else { return [] }
+        return record(sample)
     }
 
-    private func record(_ sample: MotionSample) {
+    private func record(_ sample: MotionSample) -> [ShotCue] {
         let verdict = clock.process(sample.timestamp)
         guard verdict != .rejected else {
             state.statistics.rejectedSampleCount += 1
-            return
+            return []
         }
         do { try sink?.append(sample) } catch {
             state.storageError = state.storageError ?? error.localizedDescription
@@ -91,6 +124,24 @@ final class TrainingPipeline: @unchecked Sendable {
         if clipped { state.statistics.clippedSampleCount += 1 }
         state.statistics.averageAngularSpeed = clock.activeDuration > 0 ? speedIntegral / clock.activeDuration : 0
         state.statistics.peakAngularSpeed = max(state.statistics.peakAngularSpeed, speed)
+
+        let cues = engine.process(mapper.moment(sample, tracker: tracker, home: home),
+                                  stillFor: tracker.stillFor, clipped: clipped)
+        updateShots()
+        return cues
+    }
+
+    private func updateShots() {
+        state.shots = engine.shots
+        state.lastBallMissed = engine.lastMissed
+        state.ball = engine.ball
+    }
+
+    /// The player pressed the button: the hit is now, give or take.
+    func registerPress() {
+        lock.lock()
+        defer { lock.unlock() }
+        if state.isRecording { engine.pressed() }
     }
 
     /// Starts or resumes recording. The racket's direction at that moment becomes "forward".
@@ -110,6 +161,8 @@ final class TrainingPipeline: @unchecked Sendable {
         state.swings += detector.finish()
         state.phase = .ready
         state.isRecording = false
+        engine.reset()
+        updateShots()
         do { try sink?.flush() } catch {
             state.storageError = state.storageError ?? error.localizedDescription
         }

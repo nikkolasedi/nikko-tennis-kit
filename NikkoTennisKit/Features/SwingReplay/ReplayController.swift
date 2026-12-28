@@ -40,7 +40,7 @@ final class ReplayController {
             timeline = loaded
             geometry = manifest.geometry
             startedAt = manifest.startedAt
-            if let first = loaded.markers.first { select(first) } else { seek(0) }
+            if loaded.shots.isEmpty, let first = loaded.markers.first { select(first) } else if !loaded.shots.isEmpty { selectShot(0) } else { seek(0) }
         } catch {
             self.error = error.localizedDescription
         }
@@ -62,9 +62,27 @@ final class ReplayController {
     /// Jumps to a swing and draws the path of its head.
     func select(_ marker: ReplayTimeline.Marker) {
         guard let timeline else { return }
-        path = timeline.path(from: marker.start, to: marker.end)
+        path = courtPath(timeline, from: marker.start, to: marker.end)
         pathID = marker.id
         seek(marker.start)
+    }
+
+    /// Jumps to just before a hit, with the path of the swing around it.
+    func selectShot(_ index: Int) {
+        guard let timeline, timeline.shots.indices.contains(index) else { return }
+        let entry = timeline.shots[index]
+        path = courtPath(timeline, from: max(entry.time - 0.7, 0), to: entry.time + 0.5)
+        pathID = entry.shot.id
+        seek(entry.time - 1.2)
+    }
+
+    private func courtPath(_ timeline: ReplayTimeline, from: Double, to: Double) -> [Vector3] {
+        timeline.path(from: from, to: to).map { Court.handHome(timeline.handedness) + $0 }
+    }
+
+    /// The hit being shown, if any.
+    var currentShot: Shot? {
+        timeline?.shots.last { time >= $0.time && time <= $0.time + 5 }?.shot
     }
 
     var currentMarker: ReplayTimeline.Marker? {
@@ -72,14 +90,15 @@ final class ReplayController {
     }
 
     /// Moves the playhead and returns the recorded pose there.
-    func sceneFrame(elapsed: Double) -> SceneFrame {
-        guard let timeline else { return SceneFrame() }
+    func courtFrame(elapsed: Double) -> CourtFrame {
+        guard let timeline else { return CourtFrame() }
         if isPlaying {
             playhead = min(playhead + elapsed * speed, timeline.duration)
             if abs(playhead - time) > 0.02 || playhead >= timeline.duration { time = playhead }
             if playhead >= timeline.duration { isPlaying = false }
         }
-        return SceneFrame(pose: timeline.pose(at: playhead),
-                          trail: timeline.path(from: max(playhead - 0.4, 0), to: playhead, limit: 40))
+        return CourtFrame(pose: timeline.pose(at: playhead), displacement: timeline.handDisplacement(at: playhead),
+                          trail: timeline.path(from: max(playhead - 0.4, 0), to: playhead, limit: 40),
+                          handedness: timeline.handedness, ball: timeline.ball(at: playhead), time: playhead)
     }
 }

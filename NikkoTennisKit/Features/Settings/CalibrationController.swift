@@ -120,8 +120,5 @@ final class CalibrationController {
         relay.target = nil
     }
 
-    func sceneFrame() -> SceneFrame {
-        let live = relay.target?.snapshot()
-        return SceneFrame(pose: live?.pose, trail: live?.trail ?? [])
-    }
+    func currentPose() -> RacketPose? { relay.target?.snapshot().pose }
 }

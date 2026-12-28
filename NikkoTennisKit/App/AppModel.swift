@@ -28,7 +28,8 @@ final class AppModel {
         self.store = store
         self.motion = motion
         self.haptics = haptics
-        training = TrainingController(motion: motion, preferences: preferences, haptics: haptics, store: store)
+        training = TrainingController(motion: motion, preferences: preferences, haptics: haptics, store: store,
+                                      sound: SoundService(preferences: preferences))
     }
 
     func recover() async {
