@@ -86,8 +86,9 @@ struct BodyCalibration: Sendable {
     private var measured: [BodyLengths] = []
     private var vote = HeldObjectVote()
 
-    init(handedness: Handedness, height: Double, focalLength: Double) {
+    init(handedness: Handedness, height: Double, focalLength: Double, engine: BodyEngine = .apple) {
         profile = BodyProfile(handedness: handedness, height: height)
+        profile.engine = engine
         tracker = BodyTracker(lengths: profile.lengths, focalLength: focalLength)
     }
 

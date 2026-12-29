@@ -176,6 +176,12 @@ final class BodyCameraTests: XCTestCase {
             var vote = HeldObjectVote()
             for i in 0..<30 {
                 let reading = player.reading(joints, time: Double(i) / 60, racket: (Self.upright, joints[.rightWrist]!), kind: kind, geometry: geometry)
+                // Only every third picture is searched while the hand rests.
+                var skipped = reading
+                skipped.held = []
+                skipped.lookedAtHand = false
+                vote.add(skipped, hand: reading.points[.rightWrist], scale: player.focalLength / player.distance)
+                vote.add(skipped, hand: reading.points[.rightWrist], scale: player.focalLength / player.distance)
                 vote.add(reading, hand: reading.points[.rightWrist], scale: player.focalLength / player.distance)
             }
             XCTAssertEqual(vote.result, expected)
@@ -224,5 +230,116 @@ final class BodyCameraTests: XCTestCase {
         assertClose(copy.head, figure.head, 0.001)
         assertClose(copy.bones[10].to, figure.bones[10].to, 0.001)
         XCTAssertNil(BodyFigure(numbers: [1, 2]))
+    }
+
+    // MARK: 3D model
+
+    /// Average distance of elbows, wrists and knees from the real ones during a swing, m.
+    private func jointError(_ player: inout SyntheticPlayer, _ profile: BodyProfile, _ tracker: BodyTracker, ahead: Double = 0, usesPrediction: Bool = false) -> Double {
+        var play = CameraPlay(profile: profile, tracker: tracker, geometry: .init(), focalLength: player.focalLength, assist: .real)
+        let swing = SyntheticPlayer.Swing(speed: 17)
+        var error = 0.0, count = 0.0
+        for i in 0..<Int(swing.duration * 60) {
+            let t = Double(i) / 60, now = swing.at(t, height: player.height)
+            _ = play.process(player.reading(now.joints, time: 1000 + t, racket: now.racket))
+            guard t > 0.3, let body = usesPrediction ? play.prediction.ahead(by: ahead)?.body : play.body else { continue }
+            let real = swing.at(t + ahead, height: player.height).joints
+            for joint in [BodyJoint.rightWrist, .rightElbow, .leftWrist, .leftElbow, .rightKnee, .leftKnee] {
+                error += (body[joint] - real[joint]!).magnitude
+                count += 1
+            }
+        }
+        return error / count
+    }
+
+    func testA3DModelIsMoreExact() throws {
+        var player = SyntheticPlayer()
+        player.depthNoise = 0.06
+        let (old, oldTracker, _) = try XCTUnwrap(calibrate(&player))
+        let before = jointError(&player, old, oldTracker)
+        player.spaceNoise = 0.02
+        let (new, newTracker, _) = try XCTUnwrap(calibrate(&player))
+        let after = jointError(&player, new, newTracker)
+        print("joint error with guessed depth \(before) m, with 3D model \(after) m")
+        XCTAssertLessThan(after, 0.8 * before)
+        XCTAssertLessThan(after, 0.08)
+    }
+
+    func testPredictionHidesTheDelay() throws {
+        var player = SyntheticPlayer()
+        player.spaceNoise = 0.02
+        let (profile, tracker, _) = try XCTUnwrap(calibrate(&player))
+        let late = jointError(&player, profile, tracker, ahead: 0.08)
+        let predicted = jointError(&player, profile, tracker, ahead: 0.08, usesPrediction: true)
+        print("80 ms late: \(late) m, predicted: \(predicted) m")
+        XCTAssertLessThan(predicted, 0.9 * late)
+    }
+
+    func testPredictionKeepsStillPlayersStill() throws {
+        var player = SyntheticPlayer()
+        player.spaceNoise = 0.02
+        let (profile, tracker, _) = try XCTUnwrap(calibrate(&player))
+        var play = CameraPlay(profile: profile, tracker: tracker, geometry: .init(), focalLength: player.focalLength, assist: .real)
+        let joints = SyntheticPlayer.joints(.init(), height: player.height)
+        for i in 0..<60 { _ = play.process(player.reading(joints, time: 1000 + Double(i) / 60)) }
+        let ahead = try XCTUnwrap(play.prediction.ahead(by: 5)).body
+        XCTAssertEqual(ahead.time, 1000 + 59.0 / 60 + MovementPrediction.limit, accuracy: 1e-6, "Never further than the limit")
+        assertClose(ahead[.rightWrist], joints[.rightWrist]!, 0.12)
+    }
+
+    func testSwingSpeedWithDepth() throws {
+        var player = SyntheticPlayer()
+        player.spaceNoise = 0.02
+        let (profile, tracker, _) = try XCTUnwrap(calibrate(&player))
+        for speed in [10.0, 17, 24, 33] {
+            for (rate, allowed) in [(60.0, 0.2), (120, 0.2)] {
+                var play = CameraPlay(profile: profile, tracker: tracker, geometry: .init(), focalLength: player.focalLength, assist: .real)
+                let swing = SyntheticPlayer.Swing(speed: speed), real = swing.peak(height: player.height)
+                for i in 0..<Int(swing.duration * rate * 5) {
+                    let t = Double(i) / rate
+                    let now = swing.at(t.truncatingRemainder(dividingBy: swing.duration), height: player.height)
+                    _ = play.process(player.reading(now.joints, time: 1000 + t, racket: now.racket))
+                }
+                let seen = play.swings.map { String(format: "%.1f", $0.speed) }.joined(separator: " ")
+                print("speed at \(Int(rate)) fps: real \(String(format: "%.1f", real)), seen \(seen)")
+                XCTAssertEqual(play.swings.count, 5, "\(speed) m/s at \(rate)")
+                for found in play.swings {
+                    XCTAssertTrue(found.isForehand)
+                    XCTAssertTrue(found.speedHasDepth)
+                    XCTAssertEqual(found.speed, real, accuracy: allowed * real)
+                }
+            }
+        }
+    }
+
+    func testReadsBlazePose() throws {
+        // A close-up leaning by 20° around a player in the middle of the left half.
+        let closeUp = CloseUp(center: PicturePoint(0.3, 0.05), angle: .pi / 2 + 0.35, side: 0.9)
+        var points = [Float](repeating: 0, count: 39 * 5), space = [Float](repeating: 0, count: 39 * 3)
+        var heat = [Float](repeating: -20, count: 39 * 64 * 64)
+        func set(_ i: Int, _ x: Double, _ y: Double) {
+            points[i * 5] = Float(x); points[i * 5 + 1] = Float(y); points[i * 5 + 3] = 5
+        }
+        for i in 0..<39 { set(i, 128, 128) }
+        // Right shoulder: on the left in the picture, above the hips.
+        set(12, 100, 60)
+        space[12 * 3] = -0.18; space[12 * 3 + 1] = -0.5; space[12 * 3 + 2] = 0.1
+        // The warm spot lies one cell further right.
+        heat[12 * 4096 + 15 * 64 + 26] = 8
+        set(34, 128, 20)
+        let result = try XCTUnwrap(BlazePoseResult(points: points, score: 0.9, heat: heat, space: space, closeUp: closeUp, time: 5))
+        let shoulder = try XCTUnwrap(result.reading.points[.rightShoulder]), wanted = closeUp.point(104 / 256.0, 1 - 60 / 256.0)
+        XCTAssertEqual(shoulder.x, wanted.x, accuracy: 0.002)
+        XCTAssertEqual(shoulder.y, wanted.y, accuracy: 0.002)
+        // Turned back, the shoulder is where the picture shows it from the hips.
+        let hips = closeUp.point(0.5, 0.5), flat = shoulder - hips, s = try XCTUnwrap(result.reading.space[.rightShoulder])
+        XCTAssertEqual(atan2(s.y, s.x), atan2(flat.y, flat.x), accuracy: 0.08)
+        XCTAssertEqual(s.z, 0.1, accuracy: 1e-6)
+        XCTAssertEqual(result.next.angle, closeUp.angle, accuracy: 1e-6, "Follows the lean of the body")
+        XCTAssertEqual(result.next.side, 2.5 * 108 / 256 * 0.9, accuracy: 1e-6)
+        XCTAssertNil(BlazePoseResult(points: points, score: 0.1, heat: heat, space: space, closeUp: closeUp, time: 5))
+        // Upright, the player's right is on the left side of the picture.
+        let level = CloseUp(center: .init(0, 0), angle: .pi / 2, side: 1)
+        XCTAssertGreaterThan(level.point(0.2, 0.5).x, 0)
     }
 }

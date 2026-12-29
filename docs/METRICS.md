@@ -71,7 +71,7 @@ All ESTIMATED from picture points and the player's height.
 
 | Value | How |
 | --- | --- |
-| Racket speed | Highest speed of the middle of the face across the picture, over about 40 ms. Movement towards the camera is not included, so it is a lower limit |
+| Racket speed | BlazePose: highest speed of the middle of the face in space around the hit, averaged over about 45 ms. Within about 20% for simulated forehands from 10 to 34 m/s; not yet compared with a real measurement. Apple: only across the picture, so a lower limit |
 | Path | Rise of the face at the hit against that speed |
 | Face angle | acos(seen width / real width); 0° is flat towards the camera. Only when the racket was seen within 0.06 s of the hit |
 | Shoulder turn | Direction of the line between the shoulders |

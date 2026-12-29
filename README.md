@@ -41,6 +41,9 @@ facing you, and watches body and racket. Phone-as-racket training works as befor
 4. **Accuracy check** asks for each position twice and counts how many it recognises.
 5. **Play**: swing whenever you like, with a racket, a bat or pan, or the bare hand.
 
+**Body model:** BlazePose 3D is the default; switch to Apple's model on the same page to compare.
+Each needs its own calibration.
+
 Bright light matters most. Calibrate again after moving the phone.
 
 ## Second screen
@@ -72,4 +75,5 @@ Use any simulator name listed by `xcrun simctl list devices available`.
 - [Device test checklist](docs/DEVICE_TESTING.md)
 
 The object detector is YOLOX-S by Megvii, [Apache License 2.0](docs/licenses/YOLOX-LICENSE.txt),
-converted with `tools/convert_detector.py`.
+converted with `tools/convert_detector.py`. The body model is BlazePose by Google, the one behind MediaPipe,
+[Apache License 2.0](docs/licenses/Apache-2.0.txt), converted with `tools/convert_blazepose.py`.

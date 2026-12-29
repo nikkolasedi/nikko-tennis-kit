@@ -14,7 +14,7 @@ TrainingPipeline --> SampleFileWriter (.ntks file, raw samples)
 Camera Training is a second chain with the same court and screens:
 
 ```
-BodyCameraService (rear camera: body and hand from Vision, racket from Core ML)
+BodyCameraService (rear camera: body from BlazePose or Vision, racket from Core ML)
       | BodyReading, picture points only
 CameraRelay --> BodyCalibration --> BodyProfile (limbs, room, positions, object)
       `-- CameraPlay: BodyTracker --> stance
@@ -93,17 +93,26 @@ when recording starts or resumes. All rotations are quaternions.
 - **Swing count trails by about 0.7 s**, because a swing is judged once it is over. This
   keeps a backswing from being counted as a swing.
 
-- **Body depth comes from limb lengths.** A limb that looks short points towards or away from
-  the camera; Apple's slower 3D body model only tells which. Everything is scaled by the
-  height the player enters.
+- **BlazePose runs directly on Apple's AI chip**, rebuilt from Google's own files, without the
+  MediaPipe library. Apple's model finds the player once; then each picture tells where to cut
+  out the next.
+- **The picture gives the place, the model the depth, the calibration the size.** Limbs keep the
+  length measured in calibration. With Apple's model, depth is only guessed from how short a limb
+  looks. Everything is scaled by the height the player enters.
+- **A swing is measured when it is over**, with the pictures before and after each moment. One
+  picture can't tell whether the racket points towards or away from the camera, so the most
+  plausible way through the whole swing is taken, using forearm and knuckles.
+- **Screens show a prediction** of up to 0.1 s ahead to hide the delay. Measurements never use it.
+- **The app rests to stay cool:** 60 pictures per second, up to 120 during a swing, 30 when the
+  phone gets warm. The exact model gives way to the faster one if the phone can't keep up.
 - **Positions are compared with the player's own**, learned in calibration, not with fixed limits.
 - **The racket is looked for in a close-up around the hand, turned upright.** This makes it
   larger for the detector, and only an upright box says how wide the racket looks.
 - **The face angle comes from the width:** half as wide means turned by 60°. Open and closed
   look the same, so the ball is hit with a square face and the angle is only shown.
-- **The camera stands at the net**, so it sees little of the speed towards the net. The speed
-  is measured as the racket crosses the body right after the hit and shown with "≥". The hit is
-  where the racket reaches furthest out to its side.
+- **The camera stands at the net**, so without depth it sees little of the speed towards the net;
+  with Apple's model the speed is therefore shown with "≥". The hit is where the racket reaches
+  furthest out to its side.
 - **Short exposure before many pictures.** Exposure starts at 1/1000 s and gets longer only when
   it is too dark.
 

@@ -35,6 +35,8 @@ struct Preferences: Codable, Equatable, Sendable {
     var bodyProfile: BodyProfile?
     /// The player's height, m. Camera distances and speeds depend on it.
     var playerHeight = 1.75
+    /// Model that finds the body in the camera picture.
+    var bodyEngine = BodyEngine.blazePose
 
     init() {}
 
@@ -65,6 +67,7 @@ struct Preferences: Codable, Equatable, Sendable {
         // Shape may change between versions; then the player calibrates again.
         bodyProfile = try? c.decodeIfPresent(BodyProfile.self, forKey: .bodyProfile)
         playerHeight = try c.decodeIfPresent(Double.self, forKey: .playerHeight) ?? d.playerHeight
+        bodyEngine = try c.decodeIfPresent(BodyEngine.self, forKey: .bodyEngine) ?? d.bodyEngine
     }
 
     var geometry: RacketGeometry {

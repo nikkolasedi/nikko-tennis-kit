@@ -12,6 +12,23 @@ struct BodyPose: Equatable, Sendable {
     /// Average speed of the body's joints, m/s.
     var movement: Double
     var confidence: Double
+    /// True when a model saw the body in 3D, so depth is more than a guess.
+    var hasDepth = false
+
+    /// Direction out of the back of a hand. Nil without knuckles.
+    func handBack(_ hand: Handedness) -> Vector3? {
+        guard let wrist = joints[.wrist(hand)], let index = joints[.index(hand)], let pinky = joints[.pinky(hand)] else { return nil }
+        let palm = (index - wrist).cross(pinky - wrist)
+        return (hand == .right ? -palm : palm).normalized
+    }
+
+    /// Rough direction of a handle held in the hand, towards its far end: it lies along the
+    /// knuckles, from the little finger to the index finger, and leaves the hand forwards.
+    func grip(_ hand: Handedness) -> Vector3? {
+        guard let wrist = joints[.wrist(hand)], let index = joints[.index(hand)], let pinky = joints[.pinky(hand)],
+              let across = (index - pinky).normalized, let forward = ((index + pinky) * 0.5 - wrist).normalized else { return nil }
+        return (across + forward * 0.6).normalized
+    }
 
     subscript(_ joint: BodyJoint) -> Vector3 { joints[joint] ?? .zero }
 }
@@ -32,6 +49,7 @@ struct BodyTracker: Sendable {
     private var signs: [String: Double] = [:]
     private var lastTime: Double?
     private(set) var points: [BodyJoint: PicturePoint] = [:]
+    private var spaceFilters: [String: Vector3] = [:]
     private var recent: [(time: Double, points: [BodyJoint: PicturePoint])] = []
 
     init(lengths: BodyLengths, focalLength: Double = 1.3) {
@@ -74,7 +92,7 @@ struct BodyTracker: Sendable {
             points[joint] = PicturePoint(filter.x.next(point.x, dt: dt), filter.y.next(point.y, dt: dt))
             filters[joint] = filter
         }
-        updateScale(dt)
+        updateScale(dt, reading.space)
         guard let scale else { return nil }
         let new = lift(reading, scale, dt)
         pose = new
@@ -89,10 +107,34 @@ struct BodyTracker: Sendable {
         lastTime = nil
         signs = [:]
         depthFilters = [:]
+        spaceFilters = [:]
+    }
+
+    /// A 3D model knows how much of each limb points towards the camera, so every limb seen
+    /// well enough from the side gives the scale.
+    private func scale(from space: [BodyJoint: Vector3]) -> Double? {
+        func middle(_ a: BodyJoint, _ b: BodyJoint) -> (PicturePoint, Vector3)? {
+            guard let p = points[a], let q = points[b], let v = space[a], let w = space[b] else { return nil }
+            return ((p + q) * 0.5, (v + w) * 0.5)
+        }
+        func single(_ a: BodyJoint) -> (PicturePoint, Vector3)? { middle(a, a) }
+        let limbs = [(middle(.leftShoulder, .rightShoulder), middle(.leftHip, .rightHip), lengths.torso),
+                     (single(.leftHip), single(.leftKnee), lengths.thigh), (single(.rightHip), single(.rightKnee), lengths.thigh),
+                     (single(.leftKnee), single(.leftAnkle), lengths.shin), (single(.rightKnee), single(.rightAnkle), lengths.shin)]
+        let ratios = limbs.compactMap { from, to, length -> Double? in
+            guard let from, let to else { return nil }
+            let line = to.1 - from.1, across = (line.x * line.x + line.y * line.y).squareRoot() / max(line.magnitude, 1e-6)
+            return across > 0.6 ? (to.0 - from.0).length / (length * across) : nil
+        }.sorted()
+        return ratios.isEmpty ? nil : ratios[ratios.count / 2]
     }
 
     /// Nothing looks longer than it is, so the limbs that look longest give the scale.
-    private mutating func updateScale(_ dt: Double) {
+    private mutating func updateScale(_ dt: Double, _ space: [BodyJoint: Vector3]) {
+        if let new = scale(from: space) {
+            scale = scale.map { $0 + (new - $0) * (1 - exp(-dt / 0.3)) } ?? new
+            return
+        }
         func ratio(_ a: BodyJoint, _ b: BodyJoint, _ length: Double) -> Double? {
             guard let from = points[a], let to = points[b] else { return nil }
             return (to - from).length / length
@@ -117,10 +159,22 @@ struct BodyTracker: Sendable {
         let middle = (leftHip + rightHip) * 0.5
         var joints: [BodyJoint: Vector3] = [:]
 
+        func known(_ a: BodyJoint, _ b: BodyJoint) -> Vector3? {
+            guard let from = reading.space[a], let to = reading.space[b] else { return nil }
+            return to - from
+        }
         /// Depth of `b` seen from `a`.
         func depth(_ a: BodyJoint, _ b: BodyJoint, _ length: Double, usually sign: Double) -> Double {
             guard let from = flat(a), let to = flat(b) else { return 0 }
             let key = a.rawValue + b.rawValue
+            if let line = known(a, b) {
+                // The model's own size doesn't matter, only the direction.
+                let new = line.z / max(line.magnitude, 1e-6) * length
+                let old = depthFilters[key] ?? new
+                let value = old + (new - old) * (dt > 0 ? 1 - exp(-dt / 0.02) : 1)
+                depthFilters[key] = value
+                return value
+            }
             // Up to 3% short is measuring error, not depth.
             let seen = min((to - from).magnitude / (length * 0.97), 1)
             let hidden = length * (1 - seen * seen).squareRoot()
@@ -150,7 +204,13 @@ struct BodyTracker: Sendable {
             guard let start = joints[a], let from = flat(a) else { return }
             // A hidden joint hangs straight down.
             guard let to = flat(b) else { joints[b] = start - Vector3(0, length, 0); return }
-            joints[b] = start + (to - from) + Vector3(0, 0, depth(a, b, length, usually: sign))
+            let away = depth(a, b, length, usually: sign)
+            guard known(a, b) != nil else { joints[b] = start + (to - from) + Vector3(0, 0, away); return }
+            // Nearer to the camera everything looks bigger. With real depth that can be undone.
+            let bigger = 1 + (start.z + away) * scale / focalLength
+            let place = Vector3(to.x * bigger - middle.x, to.y * bigger - middle.y, start.z + away)
+            // A limb keeps its length.
+            joints[b] = start + ((place - start).normalized ?? .zero) * length
         }
         for side in [Handedness.left, .right] {
             chain(.shoulder(side), .elbow(side), lengths.upperArm, usually: 1)
@@ -162,6 +222,14 @@ struct BodyTracker: Sendable {
         chain(.leftKnee, .leftAnkle, lengths.shin, usually: 1)
         chain(.rightKnee, .rightAnkle, lengths.shin, usually: 1)
         let neck = (joints[.leftShoulder, default: .zero] + joints[.rightShoulder, default: .zero]) * 0.5
+        // Hands and feet are small, so their shape comes from the model alone.
+        for (a, b) in Self.small {
+            guard let start = joints[a], let line = known(a, b) else { continue }
+            let key = a.rawValue + b.rawValue, old = spaceFilters[key] ?? line
+            let new = old + (line - old) * (dt > 0 ? 1 - exp(-dt / 0.03) : 1)
+            spaceFilters[key] = new
+            joints[b] = start + new
+        }
         joints[.nose] = flat(.nose).map { $0 - middle + Vector3(0, 0, neck.z - 0.08) } ?? neck + Vector3(0, 0.25, -0.08)
 
         let lowest = min(joints[.leftAnkle]?.y ?? 0, joints[.rightAnkle]?.y ?? 0)
@@ -178,10 +246,15 @@ struct BodyTracker: Sendable {
         let place = here ?? (0, 0)
         let start = home ?? place
         let position = Vector3(place.x - start.x, 0, place.distance - start.distance)
-        let seen = BodyJoint.allCases.map { reading.confidence[$0] ?? 0 }
+        let seen = BodyJoint.main.map { reading.confidence[$0] ?? 0 }
         return BodyPose(time: reading.time, joints: joints, position: position, features: features(joints, reading), movement: movement,
-                        confidence: seen.reduce(0, +) / Double(seen.count))
+                        confidence: seen.reduce(0, +) / Double(seen.count), hasDepth: !reading.space.isEmpty)
     }
+
+    private static let small: [(BodyJoint, BodyJoint)] = [
+        (.leftWrist, .leftIndex), (.leftWrist, .leftPinky), (.rightWrist, .rightIndex), (.rightWrist, .rightPinky),
+        (.leftAnkle, .leftHeel), (.leftAnkle, .leftToe), (.rightAnkle, .rightHeel), (.rightAnkle, .rightToe)
+    ]
 
     private func features(_ joints: [BodyJoint: Vector3], _ reading: BodyReading) -> PoseFeatures? {
         guard reading.sees([.leftAnkle, .rightAnkle], atLeast: 0.2),

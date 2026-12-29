@@ -11,6 +11,19 @@ struct HeldPose: Equatable, Sendable {
     var faceAngle: Double
     /// Seconds since the object itself was last seen. Until then it follows the forearm.
     var age: Double
+    /// Where hand and forearm say the object points, length about 1 to 1.5. Zero if unknown.
+    var guide = Vector3.zero
+
+    /// The other body in space that gives exactly the same picture: pointing towards the
+    /// camera instead of away from it, or the other way round.
+    func mirrored(wrist: Vector3) -> HeldPose {
+        func flip(_ v: Vector3) -> Vector3 { Vector3(v.x, v.y, -v.z) }
+        let tip = flip(orientation.act(.unitY)), normal = -flip(orientation.act(.unitZ))
+        var other = self
+        other.orientation = Quaternion(columnsX: tip.cross(normal), y: tip, z: normal)
+        other.face = wrist + flip(face - wrist)
+        return other
+    }
 }
 
 /// Works out how a flat object is turned from how long and how wide it looks. A face that
@@ -31,6 +44,7 @@ struct HeldObjectTracker: Sendable {
     private var wristAngle = 0.0
     private var lastSeen: Double?
     private var normal = Vector3(0, 0, 1)
+    private var lastTip: Vector3?
     private(set) var pose: HeldPose?
 
     init(kind: HeldKind, geometry: RacketGeometry = .init()) {
@@ -96,18 +110,24 @@ struct HeldObjectTracker: Sendable {
 
         // Along the object: the seen part from the picture, the rest towards or away from the camera.
         let along = min(seenLength / length, 1)
-        let away: Double = forearm.z >= 0 ? 1 : -1
-        var tip = Vector3(cos(axisAngle) * along, sin(axisAngle) * along, away * (1 - along * along).squareRoot())
-        tip = tip.normalized ?? forearm.normalized ?? .unitY
+        // Which of the two: the one near the last moment and not bent far off the forearm.
+        let hidden = (1 - along * along).squareRoot()
+        let hint = (body.grip(handedness) ?? .zero) + (forearm.normalized ?? .zero) * 0.5
+        let guide = (lastTip ?? .zero) * 1.5 + hint
+        let tips = [hidden, -hidden].map { Vector3(cos(axisAngle) * along, sin(axisAngle) * along, $0) }
+        let tip = tips.max { $0.dot(guide) < $1.dot(guide) }?.normalized ?? .unitY
+        lastTip = tip
         // Out of the face: towards the player's back, turned by what the width tells.
         let angle = acos(min(max(seenWidth / width, 0), 1))
         guard let flat = (Vector3.unitZ - tip * tip.z).normalized else { return pose }
         let options = [Quaternion(axis: tip, angle: angle).act(flat), Quaternion(axis: tip, angle: -angle).act(flat)]
-        // Width alone can't tell open from closed. Take the side that fits the last moment.
-        normal = options.max { $0.dot(normal) < $1.dot(normal) } ?? flat
+        // Width alone can't tell open from closed. The back of the hand can, roughly: the
+        // strings face where the palm faces. Otherwise take the side that fits the last moment.
+        let hand = body.handBack(handedness) ?? .zero
+        normal = options.max { $0.dot(normal + hand) < $1.dot(normal + hand) } ?? flat
         let new = HeldPose(orientation: Quaternion(columnsX: tip.cross(normal), y: tip, z: normal),
                            face: body[.wrist(handedness)] + tip * (Self.wristToHand + toFace), faceAngle: angle,
-                           age: lastSeen.map { reading.time - $0 } ?? .infinity)
+                           age: lastSeen.map { reading.time - $0 } ?? .infinity, guide: hint)
         pose = new
         return new
     }
@@ -152,7 +172,7 @@ struct HeldObjectVote: Sendable {
     private var objects = 0
 
     mutating func add(_ reading: BodyReading, hand: PicturePoint?, scale: Double?) {
-        guard let hand, let scale else { return }
+        guard reading.lookedAtHand, let hand, let scale else { return }
         pictures += 1
         if let racket = HeldObjectTracker.best(reading.held, kind: .racket, hand: hand, scale: scale) {
             // Table tennis bats are often taken for rackets, but are far smaller.

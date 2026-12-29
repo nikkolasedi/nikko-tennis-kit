@@ -37,6 +37,7 @@ final class CameraTrainingController {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var tracker: BodyTracker?
     @ObservationIgnored private var lastShotTime = -Double.infinity
+    @ObservationIgnored private var lastPublished = 0.0
     /// How long a shot stays on the court, s.
     private static let showShot = 3.5
 
@@ -50,8 +51,9 @@ final class CameraTrainingController {
     var screens: ScreenServer { model.screens }
     var preferences: PreferencesStore { model.preferences }
     var profile: BodyProfile? {
-        // Learned for the other hand it would be wrong.
-        preferences.value.bodyProfile.flatMap { $0.handedness == preferences.value.handedness ? $0 : nil }
+        // Learned for the other hand or with another model it would be wrong.
+        let settings = preferences.value
+        return settings.bodyProfile.flatMap { $0.handedness == settings.handedness && $0.engine == settings.bodyEngine ? $0 : nil }
     }
     var lastSwing: CameraSwing? { swings.last }
     var lastShot: Shot? { shots.last }
@@ -71,7 +73,8 @@ final class CameraTrainingController {
         let settings = preferences.value
         service.search = .objects
         relay.isSpeaking = false
-        relay.set(.calibration(BodyCalibration(handedness: settings.handedness, height: settings.playerHeight, focalLength: service.focalLength)))
+        relay.set(.calibration(BodyCalibration(handedness: settings.handedness, height: settings.playerHeight, focalLength: service.focalLength,
+                                               engine: settings.bodyEngine)))
         phase = .calibrating
     }
 
@@ -140,7 +143,7 @@ final class CameraTrainingController {
         phase = .starting
         try? model.sound.prepare()
         let relay = relay
-        let isRunning = await service.start(camera: camera, rate: rate, handedness: preferences.value.handedness,
+        let isRunning = await service.start(camera: camera, rate: rate, engine: preferences.value.bodyEngine, handedness: preferences.value.handedness,
                                             onReading: { relay.process($0) },
                                             onProblem: { text in Task { @MainActor [weak self] in self?.problem = text } })
         // The screen may have been closed in the meantime.
@@ -153,7 +156,7 @@ final class CameraTrainingController {
         task = Task { [weak self] in
             while !Task.isCancelled {
                 self?.refresh()
-                try? await Task.sleep(for: .milliseconds(25))
+                try? await Task.sleep(for: .milliseconds(15))
             }
         }
         // Wait for the first pictures: they tell which way up the phone stands.
@@ -224,24 +227,29 @@ final class CameraTrainingController {
             if snapshot.body == nil { return "Step into the picture" }
             let stance = snapshot.stance.map(\.title) ?? "Moving"
             guard let swing = lastSwing, snapshot.time - swing.time < Self.showShot else { return stance }
-            return "\(swing.isForehand ? "Forehand" : "Backhand") · racket \(Format.kilometresPerHour(swing.speed)) km/h"
+            return "\(swing.isForehand ? "Forehand" : "Backhand") · racket \(swing.speedHasDepth ? "" : "≥ ")\(Format.kilometresPerHour(swing.speed)) km/h"
         }
     }
 
     private func publish() {
-        guard screens.viewerCount > 0, snapshot.time > 0 else { return }
+        guard screens.viewerCount > 0, snapshot.time > 0, snapshot.time != lastPublished else { return }
+        lastPublished = snapshot.time
         let settings = preferences.value
         screens.publish(setup: ScreenSetup(geometry: settings.geometry, handedness: settings.handedness))
         if let shot = shots.last { screens.publish(shot: shot) }
         let center = CameraPlay.center(settings.handedness)
-        let shift = center + (snapshot.body?.position ?? .zero)
+        // Drawn where the player will be when the picture appears, to hide the delay.
+        let late = ProcessInfo.processInfo.systemUptime - snapshot.time + ScreenReceiver.delay
+        let ahead = phase == .playing ? snapshot.prediction.ahead(by: late) : nil
+        let body = ahead?.body ?? snapshot.body, heldPose = ahead?.held ?? snapshot.heldPose
+        let shift = center + (body?.position ?? .zero)
         // A bare hand or a small bat must not look like a racket.
-        let racket = profile?.held == .racket ? snapshot.heldPose : nil
+        let racket = profile?.held == .racket ? heldPose : nil
         let hand = racket.map { shift + $0.face - $0.orientation.act(Vector3(0, settings.geometry.handToHeadCenter, 0)) }
         var state = ScreenState(time: snapshot.time, orientation: racket?.orientation.rounded, hand: hand?.rounded, hint: hint, countdown: nil,
                                 isRecording: phase == .playing, beats: nil, missed: false, ballsIn: shots.filter { $0.outcome == .good }.count,
                                 balls: shots.count, shotID: snapshot.time - lastShotTime < Self.showShot ? shots.last?.id : nil)
-        state.body = snapshot.body.map { BodyFigure($0, center: center).numbers }
+        state.body = body.map { BodyFigure($0, center: center).numbers }
         state.closeUp = phase != .playing
         screens.publish(state: state)
     }

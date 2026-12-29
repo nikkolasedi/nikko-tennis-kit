@@ -24,8 +24,15 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         var shutter = 1000
         /// So dark that even slower exposures don't help.
         var isTooDark = false
+        /// The phone is warm, so the app does less to let it cool.
+        var isWarm = false
         /// Thermal pressure that slows the phone down.
         var isHot = false
+        /// Name of the body model in use.
+        var modelName = ""
+        /// Time to analyse a picture, and from taking a picture to knowing the body, ms. Measured.
+        var workTime = 0.0
+        var delay = 0.0
         /// Width divided by height of the upright picture, and the turn that makes it upright.
         var aspect = 1.0
         var rotation = 90.0
@@ -47,10 +54,25 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     private var handValue = Handedness.right
     private var depths: (time: Double, values: [BodyJoint: Double]) = (0, [:])
     private var isFindingDepth = false
+    private var depthStart = 0.0
 
     // Only on `queue`:
     private var device: AVCaptureDevice?
     private var detector: MLModel?
+    private var engine = BodyEngine.blazePose
+    /// The exact model, and a faster one for warm or slower phones.
+    private var heavyModel: MLModel?
+    private var fastModel: MLModel?
+    private var usesFastModel = false
+    /// Where the player was last, for the next picture.
+    private var bodyPlace: CloseUp?
+    private var bodyBuffer: CVPixelBuffer?
+    private var workTimes: [Double] = []
+    private var lastAnalysis = 0.0
+    private var lastHandSearch = 0.0
+    private var lastWrist: (time: Double, place: PicturePoint)?
+    private var fastUntil = 0.0
+    private var heat = ProcessInfo.ThermalState.nominal
     private let bodyRequest = VNDetectHumanBodyPoseRequest()
     private let palmRequest: VNDetectHumanHandPoseRequest = {
         let request = VNDetectHumanHandPoseRequest()
@@ -109,7 +131,7 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     // MARK: Start and stop
 
     @MainActor
-    func start(camera: Camera, rate: Int, handedness: Handedness, onReading: @escaping @Sendable (BodyReading) -> Void,
+    func start(camera: Camera, rate: Int, engine: BodyEngine, handedness: Handedness, onReading: @escaping @Sendable (BodyReading) -> Void,
                onProblem: @escaping @Sendable (String) -> Void) async -> Bool {
         guard await AVCaptureDevice.requestAccess(for: .video) else {
             onProblem("Allow the camera for this app in the iPhone's settings.")
@@ -135,6 +157,7 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         return await withCheckedContinuation { continuation in
             queue.async {
                 do {
+                    self.engine = engine
                     try self.configure(device, rate: rate)
                     self.session.startRunning()
                     continuation.resume(returning: self.session.isRunning)
@@ -159,6 +182,7 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             self.session.stopRunning()
             self.aim = HeldAim()
             self.lastCenter = nil
+            self.bodyPlace = nil
         }
     }
 
@@ -166,6 +190,13 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         if detector == nil, let url = Bundle.main.url(forResource: "HandheldDetector", withExtension: "mlmodelc") {
             detector = try MLModel(contentsOf: url, configuration: MLModelConfiguration())
         }
+        if engine == .blazePose {
+            if heavyModel == nil { heavyModel = try Self.model("BlazePoseHeavy") }
+            if fastModel == nil { fastModel = try Self.model("BlazePoseFull") }
+        }
+        usesFastModel = false
+        workTimes = []
+        lastAnalysis = 0
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.sessionPreset = .inputPriority
@@ -194,6 +225,11 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         lastLightCheck = 0
     }
 
+    private static func model(_ name: String) throws -> MLModel {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "mlmodelc") else { throw CocoaError(.fileNoSuchFile) }
+        return try MLModel(contentsOf: url, configuration: MLModelConfiguration())
+    }
+
     // MARK: Light
 
     /// The camera still adapts to the light, but never exposes longer than this. A racket at
@@ -216,9 +252,11 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         if isAtLimit, missing > 0.8, index + 1 < Self.shutters.count { setShutter(Self.shutters[index + 1]) }
         // Go back only with plenty of light, or it would switch to and fro.
         else if device.iso < 0.3 * device.activeFormat.maxISO, index > 0 { setShutter(Self.shutters[index - 1]) }
-        let heat = ProcessInfo.processInfo.thermalState
+        heat = ProcessInfo.processInfo.thermalState
+        let heat = heat
         lock.withLock {
             statusValue.isTooDark = isAtLimit && missing > 0.8 && index + 1 == Self.shutters.count
+            statusValue.isWarm = heat == .fair
             statusValue.isHot = heat == .serious || heat == .critical
         }
     }
@@ -233,34 +271,29 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         guard let picture = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         count(&arrivals, time)
-        count(&analysed, time)
         checkLight(time)
+        // Resting between pictures keeps the phone cool; a cool phone is a fast one.
+        guard time - lastAnalysis >= pause(at: time) else { return }
+        lastAnalysis = time
+        count(&analysed, time)
         let (handler, angle, search, hand) = lock.withLock { (onReading, statusValue.rotation, searchValue, handValue) }
         guard let handler else { return }
+        let started = ProcessInfo.processInfo.systemUptime
         let orientation = Self.orientation(angle)
         let width = Double(CVPixelBufferGetWidth(picture)), height = Double(CVPixelBufferGetHeight(picture))
-        let isUpright = Int(angle) % 180 == 0
-        let aspect = isUpright ? width / height : height / width
-        let (cameraRate, analysedRate) = (arrivals.count, analysed.count)
-        lock.withLock {
-            statusValue.aspect = aspect
-            statusValue.cameraRate = cameraRate
-            statusValue.analysedRate = analysedRate
-        }
+        let aspect = Int(angle) % 180 == 0 ? width / height : height / width
 
-        var reading = BodyReading(time: time)
-        try? VNImageRequestHandler(cvPixelBuffer: picture, orientation: orientation).perform([bodyRequest])
-        if let person = choosePerson(bodyRequest.results ?? [], aspect) {
-            for (joint, name) in Self.names {
-                guard let point = person[name], point.confidence > 0.05 else { continue }
-                reading.points[joint] = Self.picturePoint(point.location, aspect)
-                reading.confidence[joint] = Double(point.confidence)
-            }
-            if let wrist = reading.points[.wrist(hand)], let elbow = reading.points[.elbow(hand)], let size = torso(reading),
-               (reading.confidence[.wrist(hand)] ?? 0) > 0.15 {
+        var reading = findBody(picture, orientation, aspect, time)
+        reading.lookedAtHand = false
+        if let wrist = reading.points[.wrist(hand)], let elbow = reading.points[.elbow(hand)], let size = torso(reading),
+           (reading.confidence[.wrist(hand)] ?? 0) > 0.15 {
+            // A torso is about half a metre long; turned aside or leaning it looks shorter.
+            let metre = size / 0.5
+            watchHand(wrist, metre, time)
+            if isHandSearchDue(time) {
+                lastHandSearch = time
+                reading.lookedAtHand = true
                 let direction = aim.angle(at: time, wrist: wrist, elbow: elbow)
-                // A torso is about half a metre long; turned aside or leaning it looks shorter.
-                let metre = size / 0.5
                 let found = lookAtHand(picture, orientation, wrist: wrist, direction: direction, metre: metre, search: search)
                 reading.held = found
                 let kind: HeldKind = search == .palm ? .palm : .racket
@@ -269,12 +302,120 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
                     aim.found(best, wrist: wrist, time: time)
                 }
             }
-            findDepth(picture, orientation, time)
-            reading.depth = lock.withLock { time - depths.time < 0.3 ? depths.values : [:] }
-        } else {
-            lastCenter = nil
         }
         handler(reading)
+        measureWork(from: started, taken: time, aspect)
+    }
+
+    /// Time to wait after a picture before looking at the next, s.
+    private func pause(at time: Double) -> Double {
+        // A little less than the time between pictures, because that varies.
+        let rate: Double
+        switch heat {
+        case .serious, .critical: rate = 30
+        case .fair: rate = time < fastUntil ? 60 : 30
+        default: rate = time < fastUntil ? 120 : 60
+        }
+        return 0.8 / rate
+    }
+
+    /// Notices a swing, for which every picture counts.
+    private func watchHand(_ wrist: PicturePoint, _ metre: Double, _ time: Double) {
+        if let last = lastWrist, time > last.time, time - last.time < 0.2, (wrist - last.place).length / metre / (time - last.time) > 2 {
+            fastUntil = time + 0.4
+        }
+        lastWrist = (time, wrist)
+    }
+
+    /// A racket at rest looks the same for a while.
+    private func isHandSearchDue(_ time: Double) -> Bool { time < fastUntil || time - lastHandSearch >= 0.045 }
+
+    private func measureWork(from start: Double, taken: Double, _ aspect: Double) {
+        let now = ProcessInfo.processInfo.systemUptime
+        workTimes.append((now - start) * 1000)
+        if workTimes.count > 60 { workTimes.removeFirst() }
+        let mean = workTimes.reduce(0, +) / Double(workTimes.count)
+        // This phone can't keep up with the exact model, or needs to cool down.
+        if engine == .blazePose, !usesFastModel, workTimes.count == 60, mean > 18 || heat == .serious || heat == .critical {
+            usesFastModel = true
+            workTimes = []
+        }
+        let name = engine == .apple ? "Apple" : usesFastModel ? "BlazePose fast" : "BlazePose exact"
+        let (cameraRate, analysedRate) = (arrivals.count, analysed.count)
+        lock.withLock {
+            statusValue.aspect = aspect
+            statusValue.cameraRate = cameraRate
+            statusValue.analysedRate = analysedRate
+            statusValue.modelName = name
+            statusValue.workTime = mean
+            statusValue.delay += ((now - taken) * 1000 - statusValue.delay) * 0.05
+        }
+    }
+
+    // MARK: Body
+
+    private func findBody(_ picture: CVPixelBuffer, _ orientation: CGImagePropertyOrientation, _ aspect: Double, _ time: Double) -> BodyReading {
+        if engine == .blazePose, let place = bodyPlace {
+            if let result = followBody(picture, orientation, place, time) {
+                bodyPlace = result.next
+                return result.reading
+            }
+            bodyPlace = nil
+        }
+        // Apple's model needs no idea where to look, so it also finds the player for BlazePose.
+        var reading = BodyReading(time: time)
+        try? VNImageRequestHandler(cvPixelBuffer: picture, orientation: orientation).perform([bodyRequest])
+        guard let person = choosePerson(bodyRequest.results ?? [], aspect) else {
+            lastCenter = nil
+            return reading
+        }
+        for (joint, name) in Self.names {
+            guard let point = person[name], point.confidence > 0.05 else { continue }
+            reading.points[joint] = Self.picturePoint(point.location, aspect)
+            reading.confidence[joint] = Double(point.confidence)
+        }
+        if engine == .blazePose {
+            let sure = reading.points.filter { (reading.confidence[$0.key] ?? 0) > 0.3 }
+            guard let place = CloseUp(around: sure), let result = followBody(picture, orientation, place, time) else { return BodyReading(time: time) }
+            bodyPlace = result.next
+            return result.reading
+        }
+        findDepth(picture, orientation, time)
+        reading.depth = lock.withLock { time - depths.time < 0.3 ? depths.values : [:] }
+        return reading
+    }
+
+    private func followBody(_ picture: CVPixelBuffer, _ orientation: CGImagePropertyOrientation, _ place: CloseUp, _ time: Double) -> BlazePoseResult? {
+        guard let model = usesFastModel ? fastModel : heavyModel, let buffer = bodyBuffer ?? Self.makeBuffer(Int(BlazePoseResult.pictureSize)) else { return nil }
+        bodyBuffer = buffer
+        cut(place, from: picture, orientation, into: buffer, size: BlazePoseResult.pictureSize)
+        guard let input = try? MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: buffer)]),
+              let output = try? model.prediction(from: input),
+              let points = Self.numbers(output, "points"), let score = Self.numbers(output, "score")?.first,
+              let heat = Self.numbers(output, "heat"), let space = Self.numbers(output, "space") else { return nil }
+        return BlazePoseResult(points: points, score: score, heat: heat, space: space, closeUp: place, time: time)
+    }
+
+    /// All numbers of a result in reading order; the AI chip may leave gaps between rows.
+    private static func numbers(_ output: any MLFeatureProvider, _ name: String) -> [Float]? {
+        guard let array = output.featureValue(for: name)?.multiArrayValue else { return nil }
+        let shape = array.shape.map(\.intValue), strides = array.strides.map(\.intValue)
+        guard let width = shape.last, let step = strides.last else { return nil }
+        let rows = shape.dropLast().reduce(1, *)
+        return array.withUnsafeBufferPointer(ofType: Float.self) { values in
+            var result = [Float]()
+            result.reserveCapacity(rows * width)
+            for row in 0..<rows {
+                var start = 0, rest = row
+                for axis in stride(from: shape.count - 2, through: 0, by: -1) {
+                    start += rest % shape[axis] * strides[axis]
+                    rest /= shape[axis]
+                }
+                if step == 1 { result.append(contentsOf: values[start..<start + width]) }
+                else { for k in 0..<width { result.append(values[start + k * step]) } }
+            }
+            return result
+        }
     }
 
     private func count(_ times: inout [Double], _ time: Double) {
@@ -334,8 +475,10 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     /// Apple's 3D body model is slow, so it runs beside the pictures, one at a time.
     private func findDepth(_ picture: CVPixelBuffer, _ orientation: CGImagePropertyOrientation, _ time: Double) {
         let isFree = lock.withLock { () -> Bool in
-            if isFindingDepth { return false }
+            // It only tells front from back, so ten times per second is plenty.
+            if isFindingDepth || time - depthStart < 0.1 { return false }
             isFindingDepth = true
+            depthStart = time
             return true
         }
         guard isFree else { return }
@@ -366,43 +509,38 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     /// Cuts out the surroundings of the hand, turned so that the object stands upright.
     private func lookAtHand(_ picture: CVPixelBuffer, _ orientation: CGImagePropertyOrientation, wrist: PicturePoint, direction: Double,
                             metre: Double, search: HandSearch) -> [HeldSighting] {
-        guard let closeUp = closeUp ?? Self.makeBuffer() else { return [] }
-        self.closeUp = closeUp
-        let size = Double(Self.closeUpSize)
+        guard let buffer = closeUp ?? Self.makeBuffer(Self.closeUpSize) else { return [] }
+        closeUp = buffer
+        let along = PicturePoint(cos(direction), sin(direction))
+        let place = CloseUp(center: wrist + along * ((search == .palm ? 0.08 : 0.3) * metre), angle: direction, side: (search == .palm ? 0.5 : 1.1) * metre)
+        cut(place, from: picture, orientation, into: buffer, size: Double(Self.closeUpSize))
+        return search == .palm ? findPalm(buffer, place) : findObjects(buffer, place)
+    }
+
+    private func cut(_ place: CloseUp, from picture: CVPixelBuffer, _ orientation: CGImagePropertyOrientation, into buffer: CVPixelBuffer, size: Double) {
         let image = CIImage(cvPixelBuffer: picture).oriented(orientation)
         let height = Double(image.extent.height), aspect = Double(image.extent.width) / height
-        let side = (search == .palm ? 0.5 : 1.1) * metre
-        let along = PicturePoint(cos(direction), sin(direction))
-        let middle = wrist + along * ((search == .palm ? 0.08 : 0.3) * metre)
         // In pixels, origin bottom left, x to the picture's right.
-        let x = (aspect / 2 - middle.x) * height, y = (middle.y + 0.5) * height
-        let turn = atan2(along.y, -along.x)
-        let zoom = size / (side * height)
+        let x = (aspect / 2 - place.center.x) * height, y = (place.center.y + 0.5) * height
+        let turn = atan2(place.up.y, -place.up.x)
+        let zoom = size / (place.side * height)
         let transform = CGAffineTransform(translationX: size / 2, y: size / 2).scaledBy(x: zoom, y: zoom)
             .rotated(by: .pi / 2 - turn).translatedBy(x: -x - Double(image.extent.minX), y: -y - Double(image.extent.minY))
         let bounds = CGRect(x: 0, y: 0, width: size, height: size)
-        drawing.render(image.transformed(by: transform).composited(over: CIImage(color: .black).cropped(to: bounds)), to: closeUp,
+        drawing.render(image.transformed(by: transform).composited(over: CIImage(color: .black).cropped(to: bounds)), to: buffer,
                        bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
-
-        /// From the close-up, 0...1 with the origin bottom left, back to the picture.
-        func back(_ u: Double, _ v: Double) -> PicturePoint {
-            let across = (u - 0.5) * side, up = (v - 0.5) * side
-            // Up in the close-up is `along`; its right is the picture's right of that.
-            return middle + along * up + PicturePoint(-along.y, along.x) * across
-        }
-        return search == .palm ? findPalm(closeUp, back) : findObjects(closeUp, side: side, direction: direction, back)
     }
 
-    private func findPalm(_ closeUp: CVPixelBuffer, _ back: (Double, Double) -> PicturePoint) -> [HeldSighting] {
+    private func findPalm(_ closeUp: CVPixelBuffer, _ place: CloseUp) -> [HeldSighting] {
         try? VNImageRequestHandler(cvPixelBuffer: closeUp, orientation: .up).perform([palmRequest])
         guard let hand = palmRequest.results?.first, let index = try? hand.recognizedPoint(.indexMCP),
               let little = try? hand.recognizedPoint(.littleMCP), min(index.confidence, little.confidence) > 0.3 else { return [] }
-        let a = back(Double(index.location.x), Double(index.location.y)), b = back(Double(little.location.x), Double(little.location.y))
+        let a = place.point(Double(index.location.x), Double(index.location.y)), b = place.point(Double(little.location.x), Double(little.location.y))
         return [HeldSighting(kind: .palm, confidence: Double(min(index.confidence, little.confidence)), center: (a + b) * 0.5,
                              width: (a - b).length, height: 0)]
     }
 
-    private func findObjects(_ closeUp: CVPixelBuffer, side: Double, direction: Double, _ back: (Double, Double) -> PicturePoint) -> [HeldSighting] {
+    private func findObjects(_ closeUp: CVPixelBuffer, _ place: CloseUp) -> [HeldSighting] {
         guard let detector, let input = try? MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: closeUp)]),
               let result = try? detector.prediction(from: input), let boxes = result.featureValue(for: "boxes")?.multiArrayValue,
               let scores = result.featureValue(for: "scores")?.multiArrayValue else { return [] }
@@ -423,17 +561,17 @@ final class BodyCameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             for (kind, best) in [(HeldSighting.Kind.racket, racket), (.object, other)] where best.score > 0.3 {
                 let i = best.index
                 // The detector counts from the top.
-                found.append(HeldSighting(kind: kind, confidence: Double(best.score), center: back(box(i, 0), 1 - box(i, 1)),
-                                          width: box(i, 2) * side, height: box(i, 3) * side, angle: direction))
+                found.append(HeldSighting(kind: kind, confidence: Double(best.score), center: place.point(box(i, 0), 1 - box(i, 1)),
+                                          width: box(i, 2) * place.side, height: box(i, 3) * place.side, angle: place.angle))
             }
         }
         return found
     }
 
-    private static func makeBuffer() -> CVPixelBuffer? {
+    private static func makeBuffer(_ size: Int) -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
         let options = [kCVPixelBufferIOSurfacePropertiesKey: [:], kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary
-        CVPixelBufferCreate(nil, closeUpSize, closeUpSize, kCVPixelFormatType_32BGRA, options, &buffer)
+        CVPixelBufferCreate(nil, size, size, kCVPixelFormatType_32BGRA, options, &buffer)
         return buffer
     }
 

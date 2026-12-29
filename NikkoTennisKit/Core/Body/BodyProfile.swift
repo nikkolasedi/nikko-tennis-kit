@@ -97,6 +97,8 @@ struct BodyProfile: Codable, Equatable, Sendable {
     var reachLeft: Double?
     var reachRight: Double?
     var held = HeldKind.palm
+    /// Each model places the joints a little differently, so a calibration fits only one.
+    var engine = BodyEngine.apple
 
     init(handedness: Handedness, height: Double) {
         self.handedness = handedness

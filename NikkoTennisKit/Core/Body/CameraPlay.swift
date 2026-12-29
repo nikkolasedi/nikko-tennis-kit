@@ -10,6 +10,7 @@ struct CameraPlay: Sendable {
     private(set) var body: BodyPose?
     private(set) var heldPose: HeldPose?
     private(set) var stance: LearnedPose?
+    private(set) var prediction = MovementPrediction()
     private(set) var swings: [CameraSwing] = []
     private(set) var shots: [Shot] = []
     private var candidate: (pose: LearnedPose?, since: Double)?
@@ -39,7 +40,7 @@ struct CameraPlay: Sendable {
     /// Returns a swing in the moment it is over.
     mutating func process(_ reading: BodyReading) -> CameraSwing? {
         guard let body = tracker.process(reading), let scale = tracker.scale else {
-            if let last = self.body, reading.time - last.time > 0.5 { self.body = nil; heldPose = nil; stance = nil }
+            if let last = self.body, reading.time - last.time > 0.5 { self.body = nil; heldPose = nil; stance = nil; prediction.reset() }
             return nil
         }
         if needsHome, body.movement < 0.3 {
@@ -49,6 +50,7 @@ struct CameraPlay: Sendable {
         self.body = body
         heldPose = held.process(reading, body: body, picture: tracker.points, scale: scale, focalLength: tracker.focalLength, handedness: profile.handedness)
         updateStance(body)
+        prediction.add(body, heldPose)
         guard let heldPose else { return nil }
         let recent = steadyStance.flatMap { body.time - $0.time < 1.2 ? $0.pose : nil }
         guard let swing = detector.process(body: body, held: heldPose, stance: recent) else { return nil }

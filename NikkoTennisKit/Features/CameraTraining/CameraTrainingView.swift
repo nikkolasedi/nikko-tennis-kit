@@ -66,6 +66,17 @@ struct CameraTrainingView: View {
                 .card()
 
                 VStack(alignment: .leading, spacing: 12) {
+                    Text("Body model").font(.headline).foregroundStyle(Theme.text)
+                    Picker("Body model", selection: $preferences.value.bodyEngine) {
+                        ForEach(BodyEngine.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("BlazePose sees the body in 3D, with hands and feet, and measures swing speed with depth. Each model needs its own calibration.")
+                        .font(.footnote).foregroundStyle(Theme.secondaryText)
+                }
+                .card()
+
+                VStack(alignment: .leading, spacing: 12) {
                     Text("You").font(.headline).foregroundStyle(Theme.text)
                     Picker("Playing hand", selection: $preferences.value.handedness) {
                         Text("Left").tag(Handedness.left)
@@ -116,6 +127,8 @@ struct CameraTrainingView: View {
         return VStack(alignment: .leading, spacing: 6) {
             if status.isTooDark { Text("Too dark for fast swings").foregroundStyle(Theme.warning) }
             if status.isHot { Text("iPhone is hot. Take a break").foregroundStyle(Theme.warning) }
+            else if status.isWarm { Text("iPhone is warm, analysing less").foregroundStyle(Theme.warning) }
+            Text("\(status.modelName) · \(Int(status.workTime.rounded())) ms · delay \(Int(status.delay.rounded())) ms").foregroundStyle(Theme.text)
             Text("\(status.cameraRate) fps · \(status.analysedRate) analysed · 1/\(status.shutter) s").foregroundStyle(Theme.text)
         }
         .font(.caption.weight(.semibold))
@@ -233,7 +246,7 @@ struct CameraTrainingView: View {
             Text(controller.hint).font(.title2.weight(.bold)).foregroundStyle(Theme.text).multilineTextAlignment(.center)
             if let swing = controller.lastSwing {
                 HStack(spacing: 8) {
-                    MetricTile(title: "Racket speed", value: "≥ \(Format.kilometresPerHour(swing.speed))", unit: "km/h")
+                    MetricTile(title: "Racket speed", value: (swing.speedHasDepth ? "" : "≥ ") + Format.kilometresPerHour(swing.speed), unit: "km/h")
                     MetricTile(title: "Path", value: Format.angle(swing.path), unit: swing.path > 0 ? "up" : "down")
                     MetricTile(title: "Face angle", value: swing.faceAngle.map(Format.angle) ?? "–")
                 }

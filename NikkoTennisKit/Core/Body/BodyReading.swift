@@ -5,10 +5,16 @@ enum BodyJoint: String, Codable, CaseIterable, Sendable {
     case nose
     case leftShoulder, rightShoulder, leftElbow, rightElbow, leftWrist, rightWrist
     case leftHip, rightHip, leftKnee, rightKnee, leftAnkle, rightAnkle
+    // Only from BlazePose: knuckles and feet.
+    case leftIndex, rightIndex, leftPinky, rightPinky, leftHeel, rightHeel, leftToe, rightToe
 
     static func shoulder(_ h: Handedness) -> BodyJoint { h == .right ? .rightShoulder : .leftShoulder }
     static func elbow(_ h: Handedness) -> BodyJoint { h == .right ? .rightElbow : .leftElbow }
     static func wrist(_ h: Handedness) -> BodyJoint { h == .right ? .rightWrist : .leftWrist }
+    static func index(_ h: Handedness) -> BodyJoint { h == .right ? .rightIndex : .leftIndex }
+    static func pinky(_ h: Handedness) -> BodyJoint { h == .right ? .rightPinky : .leftPinky }
+    /// Found by every model.
+    static let main: [BodyJoint] = [.nose, .leftShoulder, .rightShoulder, .leftElbow, .rightElbow, .leftWrist, .rightWrist] + [.leftHip, .rightHip] + legs
     static let essential: [BodyJoint] = [.leftShoulder, .rightShoulder, .leftHip, .rightHip]
     static let legs: [BodyJoint] = [.leftKnee, .rightKnee, .leftAnkle, .rightAnkle]
 }
@@ -37,8 +43,12 @@ struct BodyReading: Sendable {
     /// Rough distance from the camera in metres, from Apple's 3D body model. It is slower
     /// than the picture and only used to tell front from back.
     var depth: [BodyJoint: Double] = [:]
+    /// Shape of the body in metres around the hips, from a model that sees in 3D. Axes as in `BodyPose`.
+    var space: [BodyJoint: Vector3] = [:]
     /// Objects near the playing hand.
     var held: [HeldSighting] = []
+    /// False when nobody looked, which at rest happens in most pictures.
+    var lookedAtHand = true
 
     func sees(_ joints: [BodyJoint], atLeast limit: Double = 0.3) -> Bool {
         joints.allSatisfy { points[$0] != nil && (confidence[$0] ?? 0) >= limit }

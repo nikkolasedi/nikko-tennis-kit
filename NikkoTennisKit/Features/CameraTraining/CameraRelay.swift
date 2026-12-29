@@ -25,6 +25,7 @@ final class CameraRelay: @unchecked Sendable {
         var heldPose: HeldPose?
         var stance: LearnedPose?
         var speed = 0.0
+        var prediction = MovementPrediction()
         var step: BodyCalibration.Step?
         var progress = 0.0
     }
@@ -74,6 +75,7 @@ final class CameraRelay: @unchecked Sendable {
         lock.withLock {
             var new = Snapshot(time: reading.time, points: reading.points.filter { (reading.confidence[$0.key] ?? 0) > 0.3 },
                                held: reading.held.max { $0.confidence < $1.confidence })
+            if !reading.lookedAtHand { new.held = latest.held }
             switch work {
             case .idle: break
             case .calibration(var calibration):
@@ -109,5 +111,6 @@ final class CameraRelay: @unchecked Sendable {
         new.heldPose = play.heldPose
         new.stance = play.stance
         new.speed = play.speed
+        new.prediction = play.prediction
     }
 }

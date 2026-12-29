@@ -43,6 +43,9 @@ phone lock before every set, and keep people out of the swing area.
 Note light, distance and what is in the hand.
 - [ ] The lines lie on your body, with the phone upright and sideways
 - [ ] Status shows about the chosen fps; note "analysed" and the exposure
+- [ ] Note model name, ms and delay for BlazePose and Apple
+- [ ] Same moves with both models: which figure copies you better, front and side-on
+- [ ] Swing speed: compare 10 forehands with a radar, a sensor or the phone-as-racket mode
 - [ ] Calibration finishes by voice alone from 3 m away; note any step that hangs
 - [ ] Racket, bat or pan, and bare hand are each recognised in the last step
 - [ ] Accuracy check: note the result for each position
