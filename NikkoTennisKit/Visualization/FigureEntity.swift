@@ -32,13 +32,26 @@ final class FigureEntity {
         }
     }
 
+    /// The live player. The racket is drawn separately.
+    func show(_ figure: BodyFigure?) {
+        root.isEnabled = figure != nil
+        racket.isEnabled = false
+        guard let figure else { return }
+        head.position = SIMD3<Float>(figure.head)
+        place(figure.bones)
+    }
+
     func show(_ frame: DemoFrame?) {
         root.isEnabled = frame != nil
         guard let frame else { return }
         racket.orientation = simd_quatf(frame.orientation)
         racket.position = SIMD3<Float>(frame.hand)
         head.position = SIMD3<Float>(frame.head)
-        for (entity, bone) in zip(bones, frame.bones) {
+        place(frame.bones)
+    }
+
+    private func place(_ frames: [DemoFrame.Bone]) {
+        for (entity, bone) in zip(bones, frames) {
             let line = bone.to - bone.from
             let direction = line.normalized ?? .unitY
             entity.position = SIMD3<Float>(bone.from)

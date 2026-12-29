@@ -51,6 +51,10 @@ struct ScreenState: Codable, Equatable, Sendable {
     /// Whether to show the animated player.
     var showsDemo: Bool?
     var rally: ScreenRally?
+    /// The live player seen by the camera, see `BodyFigure.numbers`.
+    var body: [Double]?
+    /// Look at the player from close by, to check a position.
+    var closeUp: Bool?
 }
 
 /// Two players: the screen is divided. The first player's data is in the usual fields.

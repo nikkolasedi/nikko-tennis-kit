@@ -29,6 +29,9 @@ struct RootView: View {
         }
         .fullScreenCover(isPresented: $model.isScreen, onDismiss: { model.coverClosed() }) { ScreenViewerView() }
         .fullScreenCover(isPresented: $model.isRally, onDismiss: { model.coverClosed() }) { RallyView(session: RallySession(model: model)) }
+        .fullScreenCover(isPresented: $model.isCameraTraining, onDismiss: { model.coverClosed() }) {
+            CameraTrainingView(controller: CameraTrainingController(model: model))
+        }
         .sheet(isPresented: $model.showsLessons) { LessonsView() }
         .task { await model.recover() }
         .onChange(of: scenePhase) { _, phase in
@@ -36,6 +39,7 @@ struct RootView: View {
                 // A half-finished calibration can't be trusted after an interruption.
                 model.isCalibrating = false
                 model.isRally = false
+                model.isCameraTraining = false
                 model.training.enterBackground()
             }
             if phase == .active { model.training.enterForeground() }

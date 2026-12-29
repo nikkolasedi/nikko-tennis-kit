@@ -11,6 +11,17 @@ TrainingPipeline --> SampleFileWriter (.ntks file, raw samples)
       `-- LiveSnapshot --> TrainingController --> screens
 ```
 
+Camera Training is a second chain with the same court and screens:
+
+```
+BodyCameraService (rear camera: body and hand from Vision, racket from Core ML)
+      | BodyReading, picture points only
+CameraRelay --> BodyCalibration --> BodyProfile (limbs, room, positions, object)
+      `-- CameraPlay: BodyTracker --> stance
+                      |-- HeldObjectTracker --> racket pose --> CameraSwingDetector --> Shot
+                      `-- BodyFigure --> second screen
+```
+
 | Folder | Contents |
 | --- | --- |
 | `Core`, `Domain` | Maths, calibration, detection, metrics, file format. No UI or sensor imports; also built by `Package.swift` |
@@ -82,7 +93,29 @@ when recording starts or resumes. All rotations are quaternions.
 - **Swing count trails by about 0.7 s**, because a swing is judged once it is over. This
   keeps a backswing from being counted as a swing.
 
+- **Body depth comes from limb lengths.** A limb that looks short points towards or away from
+  the camera; Apple's slower 3D body model only tells which. Everything is scaled by the
+  height the player enters.
+- **Positions are compared with the player's own**, learned in calibration, not with fixed limits.
+- **The racket is looked for in a close-up around the hand, turned upright.** This makes it
+  larger for the detector, and only an upright box says how wide the racket looks.
+- **The face angle comes from the width:** half as wide means turned by 60°. Open and closed
+  look the same, so the ball is hit with a square face and the angle is only shown.
+- **The camera stands at the net**, so it sees little of the speed towards the net. The speed
+  is measured as the racket crosses the body right after the hit and shown with "≥". The hit is
+  where the racket reaches furthest out to its side.
+- **Short exposure before many pictures.** Exposure starts at 1/1000 s and gets longer only when
+  it is too dark.
+
 ## Known limitations
+
+- Camera Training has been tested with a simulated player and the detector with a few pictures,
+  never on an iPhone. The app part was only checked against stand-ins for Apple's frameworks.
+- In very fast swings the racket is often too blurred to be found. It then follows the forearm
+  and no face angle is shown.
+- The detector knows rackets, but no pans or table tennis bats. It finds them only when it takes
+  them for something similar; otherwise choose the object by hand after calibration.
+- Camera swings are not saved in History.
 
 - Detection thresholds are reasoned starting values. They have only been tested with
   synthetic data, never with labelled tennis recordings.

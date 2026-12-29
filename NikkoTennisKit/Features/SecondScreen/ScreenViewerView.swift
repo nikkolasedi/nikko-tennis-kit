@@ -39,7 +39,7 @@ struct ScreenViewerView: View {
         VStack(spacing: 12) {
             VStack(spacing: 4) {
                 CourtSceneView(geometry: client.receiver.setup?.geometry ?? RacketGeometry(),
-                               viewpoint: client.status?.lesson?.lesson == .shadow ? .coach : viewpoint) { _ in client.courtFrame() }
+                               viewpoint: client.status?.lesson?.lesson == .shadow || client.status?.closeUp == true ? .coach : viewpoint) { _ in client.courtFrame() }
                 if client.status?.rally != nil {
                     // The second player's side of the net.
                     CourtSceneView(geometry: client.receiver.setup?.geometry ?? RacketGeometry(), viewpoint: viewpoint) { _ in

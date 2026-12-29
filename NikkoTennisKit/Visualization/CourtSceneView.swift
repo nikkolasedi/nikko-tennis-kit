@@ -39,6 +39,8 @@ struct CourtFrame {
     var target: CourtTarget?
     /// The other player in a rally.
     var opponent: RallyRacket?
+    /// The player seen by the camera.
+    var player: BodyFigure?
 
     init() {}
 
@@ -65,6 +67,7 @@ struct CourtFrame {
         guard let state = receiver.state else { return }
         if ball == nil, let toss = state.toss { ball = toss.position(at: time, racketHead: nil) }
         opponent = state.rally?.second
+        player = state.body.flatMap(BodyFigure.init(numbers:))
         if let lesson = state.lesson, !lesson.isFinished {
             target = lesson.target
             let handedness = receiver.setup?.handedness ?? .right
@@ -140,6 +143,7 @@ final class CourtSceneCoordinator: NSObject {
     private var badMark = Entity()
     private var opponent = Entity()
     private var figure = FigureEntity()
+    private var player = FigureEntity()
     private var targetMark: Entity?
     private var targetArea: CourtTarget?
     private var subscription: Cancellable?
@@ -199,6 +203,7 @@ final class CourtSceneCoordinator: NSObject {
             opponent.isEnabled = false
             anchor.addChild(opponent)
             figure.build(view.geometry, in: anchor)
+            player.build(view.geometry, in: anchor)
         }
         axes.isEnabled = view.showsAxes
         if viewpoint != view.viewpoint {
@@ -242,6 +247,7 @@ final class CourtSceneCoordinator: NSObject {
             opponent.position = SIMD3<Float>(other.hand)
         }
         figure.show(frame.demo)
+        player.show(frame.player)
         if targetArea != frame.target {
             targetArea = frame.target
             targetMark?.removeFromParent()

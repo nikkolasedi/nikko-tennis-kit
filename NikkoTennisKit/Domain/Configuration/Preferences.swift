@@ -31,6 +31,10 @@ struct Preferences: Codable, Equatable, Sendable {
     var lessonProgress: [String: Int] = [:]
     /// From one hit to the next in rhythm mode, s.
     var rhythmInterval = ShotConfiguration().interval
+    /// Learned by the camera screen.
+    var bodyProfile: BodyProfile?
+    /// The player's height, m. Camera distances and speeds depend on it.
+    var playerHeight = 1.75
 
     init() {}
 
@@ -58,6 +62,9 @@ struct Preferences: Codable, Equatable, Sendable {
         usesCamera = try c.decodeIfPresent(Bool.self, forKey: .usesCamera) ?? d.usesCamera
         lessonProgress = try c.decodeIfPresent([String: Int].self, forKey: .lessonProgress) ?? d.lessonProgress
         rhythmInterval = try c.decodeIfPresent(Double.self, forKey: .rhythmInterval) ?? d.rhythmInterval
+        // Shape may change between versions; then the player calibrates again.
+        bodyProfile = try? c.decodeIfPresent(BodyProfile.self, forKey: .bodyProfile)
+        playerHeight = try c.decodeIfPresent(Double.self, forKey: .playerHeight) ?? d.playerHeight
     }
 
     var geometry: RacketGeometry {

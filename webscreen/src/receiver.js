@@ -38,6 +38,17 @@ export class Receiver {
     return { before, after, share: span > 0 ? Math.min(Math.max((time - before.time) / span, 0), 1) : 0 };
   }
 
+  /** The live player between the two pictures around a time. */
+  body(time) {
+    if (!this.state?.body) return null;
+    const h = this.#history.filter((s) => s.body);
+    const after = h.find((s) => s.time >= time) ?? h.at(-1);
+    const before = h.findLast?.((s) => s.time <= time) ?? h[0];
+    const span = after.time - before.time;
+    const share = span > 0 ? Math.min(Math.max((time - before.time) / span, 0), 1) : 0;
+    return before.body.map((v, i) => v + (after.body[i] - v) * share);
+  }
+
   trail(time) {
     return this.#history.filter((s) => s.orientation && s.time <= time && time - s.time < TRAIL);
   }

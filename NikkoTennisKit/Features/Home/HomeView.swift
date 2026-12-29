@@ -18,6 +18,14 @@ struct HomeView: View {
                         Button("Two players") { model.startRally() }.buttonStyle(SecondaryButtonStyle())
                             .disabled(model.training.isSessionActive)
                     }
+                    Button { model.startCameraTraining() } label: {
+                        VStack(spacing: 2) {
+                            Text("Camera Training")
+                            Text("Phone on a stand, real racket or bare hand").font(.caption).foregroundStyle(Theme.secondaryText)
+                        }
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(model.training.isSessionActive)
                     HStack(spacing: 8) {
                         MetricTile(title: "Sessions", value: "\(finished.count)")
                         MetricTile(title: "Swings", value: "\(finished.reduce(0) { $0 + $1.swingCount })")

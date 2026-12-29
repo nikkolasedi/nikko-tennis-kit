@@ -29,6 +29,20 @@ The simulator has no motion sensors. The app says so there and never invents val
 - **Two players:** Home > Two players on both iPhones. One starts, the other joins with the
   code. A shared screen shows both sides.
 
+## Camera Training: no phone in the hand
+
+Home > **Camera Training**. The iPhone stands at hip height next to your screen, rear cameras
+facing you, and watches body and racket. Phone-as-racket training works as before.
+
+1. Choose the camera and speed (the app lists what your iPhone offers), your hand and height.
+2. Tap **Screen** and open the court on a second screen.
+3. **Start calibration** and follow the voice, about two minutes: stand, arms out, walk left
+   and right out of the picture, side-on, open and closed stance, squat, show your racket.
+4. **Accuracy check** asks for each position twice and counts how many it recognises.
+5. **Play**: swing whenever you like, with a racket, a bat or pan, or the bare hand.
+
+Bright light matters most. Calibrate again after moving the phone.
+
 ## Second screen
 
 In Train, tap **Screen** and turn it on. iOS asks once for access to the local network.
@@ -56,3 +70,6 @@ Use any simulator name listed by `xcrun simctl list devices available`.
 - [Architecture, decisions and limitations](docs/ARCHITECTURE.md)
 - [How every metric is calculated](docs/METRICS.md)
 - [Device test checklist](docs/DEVICE_TESTING.md)
+
+The object detector is YOLOX-S by Megvii, [Apache License 2.0](docs/licenses/YOLOX-LICENSE.txt),
+converted with `tools/convert_detector.py`.

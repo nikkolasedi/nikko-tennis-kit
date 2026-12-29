@@ -7,6 +7,8 @@ import { ballPosition, tossPosition } from './receiver.js';
 
 const HALF_LENGTH = 11.885, SINGLES = 4.115, DOUBLES = 5.485, SERVICE = 6.4, NET_WIDTH = 6.4;
 const netHeight = (x) => 0.914 + (1.07 - 0.914) * Math.min(Math.abs(x) / NET_WIDTH, 1);
+// Same as BodyFigure.radii in the app.
+const BODY_RADII = [0.11, 0.065, 0.08, 0.042, 0.034, 0.042, 0.034, 0.065, 0.045, 0.065, 0.045];
 const BALL_SCALE = 2.2; // A real ball would be only a few pixels wide.
 
 export class CourtScene {
@@ -16,7 +18,7 @@ export class CourtScene {
   #eye = new Vector3(0, 2.6, 16.2);
   #target3 = new Vector3(0, 0.6, 2);
   #orbit = { yaw: 0, pitch: 0 };
-  #racket = null; #second = null; #figure = null; #target = null; #targetKey = ''; #geometryKey = '';
+  #racket = null; #second = null; #figure = null; #player = null; #target = null; #targetKey = ''; #geometryKey = '';
   /** Camera of the second player when the screen is divided. */
   #secondCamera = new PerspectiveCamera(50, 1, 0.1, 120);
   #size = [1, 1];
@@ -102,12 +104,13 @@ export class CourtScene {
     const key = JSON.stringify(g);
     if (key === this.#geometryKey) return;
     this.#geometryKey = key;
-    for (const old of [this.#racket, this.#second, this.#figure?.root]) if (old) this.#scene.remove(old);
+    for (const old of [this.#racket, this.#second, this.#figure?.root, this.#player?.root]) if (old) this.#scene.remove(old);
     this.#headDistance = g.length - g.headLength / 2 - g.handOffset;
     this.#racket = this.#makeRacket(g);
     this.#second = this.#makeRacket(g);
     this.#figure = this.#makeFigure(g);
-    this.#scene.add(this.#racket, this.#second, this.#figure.root);
+    this.#player = this.#makeFigure(g);
+    this.#scene.add(this.#racket, this.#second, this.#figure.root, this.#player.root);
   }
 
   /** The animated player with a see-through racket. */
@@ -155,7 +158,7 @@ export class CourtScene {
 
   #showFigure(demo, visible, time) {
     if (!this.#figure) return;
-    const { root, head, bones, racket } = this.#figure;
+    const { root, racket } = this.#figure;
     root.visible = Boolean(visible && demo?.frames.length);
     if (!root.visible) return;
     const exact = (time / demo.step) % demo.frames.length;
@@ -165,15 +168,28 @@ export class CourtScene {
     racket.visible = true;
     racket.quaternion.slerpQuaternions(new Quaternion(...a.slice(0, 4)), new Quaternion(...b.slice(0, 4)), share);
     racket.position.set(n[4], n[5], n[6]);
-    head.position.set(n[7], n[8], n[9]);
+    this.#placeBody(this.#figure, n.slice(7), demo.radii);
+  }
+
+  /** Numbers: head, then both ends of every bone. */
+  #placeBody({ head, bones }, n, radii) {
+    head.position.set(n[0], n[1], n[2]);
     const up = new Vector3(0, 1, 0);
     bones.forEach((bone, i) => {
-      const from = new Vector3(...n.slice(10 + i * 6, 13 + i * 6)), line = new Vector3(...n.slice(13 + i * 6, 16 + i * 6)).sub(from);
+      const from = new Vector3(...n.slice(3 + i * 6, 6 + i * 6)), line = new Vector3(...n.slice(6 + i * 6, 9 + i * 6)).sub(from);
       const length = line.length();
       bone.position.copy(from);
-      bone.scale.set(demo.radii[i], length, demo.radii[i]);
+      bone.scale.set(radii[i], length, radii[i]);
       bone.quaternion.setFromUnitVectors(up, line.normalize());
     });
+  }
+
+  /** The live player seen by the racket phone's camera. */
+  #showPlayer(body) {
+    if (!this.#player) return;
+    this.#player.root.visible = Boolean(body);
+    this.#player.racket.visible = false;
+    if (body) this.#placeBody(this.#player, body, BODY_RADII);
   }
 
   #showTarget(target) {
@@ -253,6 +269,7 @@ export class CourtScene {
     const lesson = state?.lesson && !state.lesson.isFinished ? state.lesson : null;
     this.#showTarget(lesson?.target);
     this.#showFigure(receiver.demo, state?.showsDemo, time);
+    this.#showPlayer(receiver.body(time));
     const second = state?.rally?.second;
     if (this.#second) {
       this.#second.visible = Boolean(second);
@@ -279,7 +296,7 @@ export class CourtScene {
       this.mark.position.set(shot.landing[0], 0.02, shot.landing[2]);
       this.mark.material.color.set(shot.outcome === 'good' ? 0x4fd98c : 0xe35d6a);
     }
-    this.#moveCamera(state?.rally ? null : flying, elapsed, lesson?.lesson === 'shadow' ? 'coach' : this.view, setup?.handedness);
+    this.#moveCamera(state?.rally ? null : flying, elapsed, lesson?.lesson === 'shadow' || state?.closeUp ? 'coach' : this.view, setup?.handedness);
     if (state?.rally) this.#drawBoth(); else this.#drawOne();
   }
 

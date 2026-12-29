@@ -64,3 +64,16 @@ from one player's forehands, to be reviewed by a coach.
 
 Single steps must be held for 0.25 s, starting from the step before. In a real session with
 nine full swings eight passed; in one where the player stopped in front, none did.
+
+## Camera Training
+
+All ESTIMATED from picture points and the player's height.
+
+| Value | How |
+| --- | --- |
+| Racket speed | Highest speed of the middle of the face across the picture, over about 40 ms. Movement towards the camera is not included, so it is a lower limit |
+| Path | Rise of the face at the hit against that speed |
+| Face angle | acos(seen width / real width); 0° is flat towards the camera. Only when the racket was seen within 0.06 s of the hit |
+| Shoulder turn | Direction of the line between the shoulders |
+| Stance | The learned position with the smallest distance over shoulder and hip turn, both feet and hip height; none if two fit about equally |
+| Calibration score | 40% how clearly the joints were seen, 30% how still, 30% how different from the other positions |

@@ -211,7 +211,7 @@
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nikko Tennis";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.sports";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Follows your steps on the court. Pictures are never saved or sent.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Follows your steps, body and racket. Pictures are never saved or sent.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Shows your court on a second screen and connects a second racket in the same network.";
 				INFOPLIST_KEY_NSMotionUsageDescription = "Nikko Tennis KIT uses the motion sensors to record your swings.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -238,7 +238,7 @@
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Nikko Tennis";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.sports";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Follows your steps on the court. Pictures are never saved or sent.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Follows your steps, body and racket. Pictures are never saved or sent.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Shows your court on a second screen and connects a second racket in the same network.";
 				INFOPLIST_KEY_NSMotionUsageDescription = "Nikko Tennis KIT uses the motion sensors to record your swings.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

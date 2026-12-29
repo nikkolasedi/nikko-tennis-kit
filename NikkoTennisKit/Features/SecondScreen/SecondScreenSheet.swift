@@ -13,7 +13,8 @@ struct SecondScreenSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Watch the court on another screen while this iPhone is your racket.")
+                    Text(model.isCameraTraining ? "Watch yourself and the court on another screen while this iPhone films you."
+                         : "Watch the court on another screen while this iPhone is your racket.")
                         .foregroundStyle(Theme.secondaryText)
                     switch server.state {
                     case .off:
@@ -35,7 +36,7 @@ struct SecondScreenSheet: View {
                         model.becomeScreen()
                     }
                     .buttonStyle(SecondaryButtonStyle())
-                    .disabled(model.training.isSessionActive)
+                    .disabled(model.training.isSessionActive || model.isCameraTraining)
                 }
                 .padding(20)
             }

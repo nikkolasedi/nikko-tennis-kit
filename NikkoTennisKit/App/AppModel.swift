@@ -24,6 +24,8 @@ final class AppModel {
     /// This iPhone shows the court for another one.
     var isScreen = false
     var isRally = false
+    /// The camera watches the player; no phone in the hand.
+    var isCameraTraining = false
     var showsLessons = false
     var launchWarning: String?
     @ObservationIgnored private var hasRecovered = false
@@ -72,6 +74,12 @@ final class AppModel {
         guard !training.isSessionActive else { return }
         training.disappear()
         isRally = true
+    }
+
+    func startCameraTraining() {
+        guard !training.isSessionActive else { return }
+        training.disappear()
+        isCameraTraining = true
     }
 
     func open(_ lesson: Lesson?) {

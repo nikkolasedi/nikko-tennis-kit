@@ -39,6 +39,20 @@ phone lock before every set, and keep people out of the swing area.
 - [ ] Two iPhones: connect, both aim, first serve, rally, score; one app closed and reopened
 - [ ] Shared screen during a rally shows both sides
 
+## Camera Training
+Note light, distance and what is in the hand.
+- [ ] The lines lie on your body, with the phone upright and sideways
+- [ ] Status shows about the chosen fps; note "analysed" and the exposure
+- [ ] Calibration finishes by voice alone from 3 m away; note any step that hangs
+- [ ] Racket, bat or pan, and bare hand are each recognised in the last step
+- [ ] Accuracy check: note the result for each position
+- [ ] The figure on the second screen copies arms, legs, turn and steps, not mirrored
+- [ ] The green box sits on the racket when held still, slanted and during slow swings
+- [ ] 10 forehands and 10 backhands: note counted, missed and mixed up
+- [ ] Walking around for a minute: note false swings
+- [ ] 10 minutes of play: note heat and fps at the end
+- [ ] Afterwards Train still works as before
+
 ## Second screen
 - [ ] Tablet or computer opens the page from the QR code; the racket follows the phone
 - [ ] A wrong code is refused
